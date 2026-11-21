@@ -59,6 +59,7 @@ FLOAT_COLS = [
     "check_mass_reading_g",
     "alpha_per_c",
 ]
+_ID_COLS = ("flask_id", "replicate", "session")
 STRING_COLS = ["flask_id", "session", "operator", "balance_id", "notes"]
 
 # Plausibility limits: (column, low, high, message)
@@ -85,10 +86,22 @@ class Issue:
         return f"{self.level.upper()}: {where}{self.message}"
 
 
-def template(path: str | Path) -> Path:
-    """Write an empty input CSV with the expected headers."""
+def template(
+    path: str | Path, flask_ids: list[str] | None = None, replicates: int = 1
+) -> Path:
+    """Write an input CSV with the expected headers.
+
+    With ``flask_ids``, pre-fill one row per flask per replicate, ordered by
+    replicate so each round (ideally one session/day) is a contiguous block.
+    """
     path = Path(path)
-    pl.DataFrame(schema={c: pl.String for c in COLUMNS}).write_csv(path)
+    rows = [
+        {"flask_id": f, "replicate": str(r)}
+        for r in range(1, replicates + 1)
+        for f in (flask_ids or [])
+    ]
+    df = pl.DataFrame(rows, schema={c: pl.String for c in COLUMNS})
+    df.write_csv(path)
     return path
 
 
@@ -118,6 +131,21 @@ def read_input(
     missing = [c for c in REQUIRED if c not in raw.columns]
     if missing:
         raise ValidationError(f"missing required column(s): {', '.join(missing)}")
+
+    # Pre-filled template rows (only flask_id/replicate, no readings yet) are
+    # skipped so a partly completed sheet can be computed.
+    measured_cols = [c for c in raw.columns if c not in ("sheet_row", *_ID_COLS)]
+    pending = raw.filter(pl.all_horizontal(pl.col(measured_cols).is_null()))
+    raw = raw.filter(~pl.all_horizontal(pl.col(measured_cols).is_null()))
+    if pending.height:
+        issues.append(
+            Issue(
+                "warning",
+                None,
+                f"skipped {pending.height} row(s) with no readings yet "
+                f"(e.g. {pending['flask_id'][0]} replicate {pending['replicate'][0]})",
+            )
+        )
     unknown = [c for c in data_cols if c not in COLUMNS]
     if unknown:
         issues.append(

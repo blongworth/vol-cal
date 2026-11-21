@@ -60,3 +60,18 @@ def test_warns_without_session_or_datetime(tmp_path):
     p.write_text(GOOD.replace(",B,", ",,"))
     _, issues = read_input(p)
     assert [i.row for i in issues if "session" in i.message] == [4]
+
+
+def test_skips_unfilled_template_rows(tmp_path):
+    p = tmp_path / "in.csv"
+    p.write_text(GOOD + "F2,1,,,,,,,\nF2,2,,,,,,,\n")
+    df, issues = read_input(p)
+    assert df.height == 2
+    assert any("skipped 2 row(s) with no readings" in i.message for i in issues)
+
+
+def test_partly_filled_row_is_still_an_error(tmp_path):
+    p = tmp_path / "in.csv"
+    p.write_text(GOOD + "F2,1,C,100.0,,,,,\n")
+    with pytest.raises(ValidationError, match="missing m_full_g"):
+        read_input(p)

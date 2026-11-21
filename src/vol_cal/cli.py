@@ -134,7 +134,12 @@ def _template(a: argparse.Namespace) -> int:
     if Path(a.output).exists() and not a.force:
         print(f"{a.output} exists; use --force to overwrite", file=sys.stderr)
         return 1
-    print(f"wrote {template(a.output)}")
+    if len(set(a.flasks)) != len(a.flasks):
+        print("duplicate flask IDs in --flasks", file=sys.stderr)
+        return 1
+    path = template(a.output, a.flasks, a.replicates)
+    n = len(a.flasks) * a.replicates
+    print(f"wrote {path}" + (f" ({n} rows)" if n else ""))
     return 0
 
 
@@ -204,6 +209,10 @@ def build_parser() -> argparse.ArgumentParser:
     t = sub.add_parser("template", help="write a blank input CSV")
     t.add_argument("output", nargs="?", default="calibration_input.csv")
     t.add_argument("--force", action="store_true")
+    t.add_argument("--flasks", nargs="+", default=[], help="pre-fill these flask IDs")
+    t.add_argument(
+        "--replicates", type=int, default=3, help="rows per flask (default 3)"
+    )
     t.set_defaults(func=_template)
 
     c = sub.add_parser("compute", help="compute volumes from an input CSV")

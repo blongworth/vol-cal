@@ -52,3 +52,15 @@ def test_template_refuses_overwrite(tmp_path):
     p = tmp_path / "t.csv"
     assert main(["template", str(p)]) == 0
     assert main(["template", str(p)]) == 1
+
+
+def test_template_prefilled(tmp_path):
+    p = tmp_path / "t.csv"
+    assert (
+        main(["template", str(p), "--flasks", "A-01", "A-02", "--replicates", "3"]) == 0
+    )
+    df = pl.read_csv(p, infer_schema=False)
+    assert df.height == 6
+    # grouped by round: all flasks for replicate 1 first
+    assert df["flask_id"].to_list()[:2] == ["A-01", "A-02"]
+    assert df["replicate"].to_list() == ["1", "1", "2", "2", "3", "3"]
