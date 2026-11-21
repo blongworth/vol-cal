@@ -1,0 +1,39 @@
+[project]
+name = "vol-cal"
+version = "0.1.0"
+description = "Gravimetric calibration of Winkler oxygen flasks (NIST SOP 14)"
+readme = "README.md"
+authors = [
+    { name = "Brett Longworth", email = "blongworth@whoi.edu" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "marimo>=0.25.2",
+    "numpy>=2.5.5",
+    "plotly>=7.1.0",
+    "polars>=2.1.0",
+    "pyarrow>=26.0.1",
+    "scipy>=1.18.1",
+]
+
+[project.scripts]
+vol-cal = "vol_cal.cli:main"
+
+[project.optional-dependencies]
+balance = [
+    "pyserial>=3.5",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# marimo cells end with a bare `return` and display a value as the last expression
+"notebooks/*.py" = ["PLR1711", "B018"]

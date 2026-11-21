@@ -1,0 +1,123 @@
+"""Mettler Toledo balance interface via MT-SICS (level 0) over serial/USB.
+
+Requires the optional extra: ``uv sync --extra balance``.
+
+Balance setup (menu names vary by model): set the interface to "MT-SICS"
+(not "Print"/"PC-Direct"), note baud/parity (default 9600 8N1), connect the
+USB/RS232 cable; on macOS the port appears as /dev/cu.usbserial-* or
+/dev/cu.usbmodem-*.
+"""
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import polars as pl
+
+
+class BalanceError(RuntimeError):
+    """The balance returned an error or non-stable status."""
+
+
+_STATUS = {
+    "I": "command not executable (balance busy or no stable weight within timeout)",
+    "+": "overload (above weighing range)",
+    "-": "underload (pan removed?)",
+}
+_ERRORS = {
+    "ES": "syntax error (command not recognised)",
+    "ET": "transmission error",
+    "EL": "logical error (command cannot be executed)",
+}
+_WEIGHT = re.compile(r"^S\s+S\s+(-?\d+(?:\.\d+)?)\s+(\S+)\s*$")
+
+
+@dataclass(frozen=True)
+class Reading:
+    value: float
+    unit: str
+
+
+def parse_weight(line: str) -> Reading:
+    """Parse the reply to ``S`` (stable weight). Raises on anything not stable."""
+    line = line.strip()
+    if line in _ERRORS:
+        raise BalanceError(f"{line}: {_ERRORS[line]}")
+    m = _WEIGHT.match(line)
+    if m:
+        return Reading(float(m.group(1)), m.group(2))
+    parts = line.split()
+    if len(parts) >= 2 and parts[0] == "S" and parts[1] in _STATUS:
+        raise BalanceError(f"{line!r}: {_STATUS[parts[1]]}")
+    if len(parts) >= 2 and parts[0] == "S" and parts[1] == "D":
+        raise BalanceError(f"{line!r}: dynamic (unstable) weight refused")
+    raise BalanceError(f"unrecognised reply {line!r}")
+
+
+def parse_serial_number(line: str) -> str:
+    """Parse the reply to ``I4`` (serial number), e.g. ``I4 A "B123456789"``."""
+    m = re.match(r'^I4\s+A\s+"([^"]*)"\s*$', line.strip())
+    if not m:
+        raise BalanceError(f"unrecognised I4 reply {line!r}")
+    return m.group(1)
+
+
+class MettlerBalance:
+    """Minimal MT-SICS client."""
+
+    def __init__(self, port: str, baudrate: int = 9600, timeout_s: float = 30.0):
+        import serial  # optional dependency
+
+        self._ser = serial.Serial(port, baudrate=baudrate, timeout=timeout_s)
+
+    def command(self, cmd: str) -> str:
+        self._ser.reset_input_buffer()
+        self._ser.write(f"{cmd}\r\n".encode("ascii"))
+        reply = self._ser.readline().decode("ascii", errors="replace")
+        if not reply:
+            raise BalanceError(f"no reply to {cmd!r} (check port, baud, SICS mode)")
+        return reply
+
+    def weigh_stable(self) -> Reading:
+        r = parse_weight(self.command("S"))
+        if r.unit != "g":
+            raise BalanceError(f"balance unit is {r.unit!r}; set it to g")
+        return r
+
+    def serial_number(self) -> str:
+        return parse_serial_number(self.command("I4"))
+
+    def close(self) -> None:
+        self._ser.close()
+
+
+def upsert_reading(
+    csv_path: str | Path, key: tuple[str, int], values: dict[str, object]
+) -> pl.DataFrame:
+    """Set ``values`` on the row with (flask_id, replicate) == ``key``.
+
+    Creates the CSV (with template headers) or the row if absent. All columns
+    are kept as strings so nothing already typed in is reformatted.
+    """
+    from vol_cal.io import COLUMNS
+
+    csv_path = Path(csv_path)
+    if csv_path.exists() and csv_path.stat().st_size > 0:
+        df = pl.read_csv(csv_path, infer_schema=False)
+    else:
+        df = pl.DataFrame(schema={c: pl.String for c in COLUMNS})
+    for c in COLUMNS:
+        if c not in df.columns:
+            df = df.with_columns(pl.lit(None, dtype=pl.String).alias(c))
+    fid, rep = key
+    vals = {k: (None if v is None else str(v)) for k, v in values.items()}
+    match = (pl.col("flask_id") == fid) & (pl.col("replicate") == str(rep))
+    if df.filter(match).height == 0:
+        row = {c: None for c in df.columns} | {"flask_id": fid, "replicate": str(rep)}
+        df = pl.concat([df, pl.DataFrame([row], schema=df.schema)])
+    df = df.with_columns(
+        pl.when(match).then(pl.lit(v, dtype=pl.String)).otherwise(pl.col(k)).alias(k)
+        for k, v in vals.items()
+    )
+    df.write_csv(csv_path)
+    return df

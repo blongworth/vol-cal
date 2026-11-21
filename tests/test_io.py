@@ -1,0 +1,55 @@
+import polars as pl
+import pytest
+
+from vol_cal.io import COLUMNS, ValidationError, read_input, template
+
+GOOD = (
+    "flask_id,replicate,m_empty_g,m_full_g,t_water_c,t_air_c,p_air_hpa,rh_pct\n"
+    "F1,1,100.000,224.610,20.0,20.2,1013,50\n"
+    ",,,,,,,\n"
+    "F1,2,100.001,224.612,20.1,20.2,1013,50\n"
+)
+
+
+def test_template(tmp_path):
+    p = template(tmp_path / "t.csv")
+    assert pl.read_csv(p).columns == COLUMNS
+
+
+def test_reads_and_drops_blank_rows(tmp_path):
+    p = tmp_path / "in.csv"
+    p.write_text(GOOD)
+    df, issues = read_input(p)
+    assert df.height == 2
+    assert df["sheet_row"].to_list() == [2, 4]
+    assert issues == []
+
+
+def test_reports_bad_values_with_sheet_rows(tmp_path):
+    p = tmp_path / "in.csv"
+    p.write_text(
+        GOOD
+        + "F2,1,100.0,22a.6,20,20,1013,50\n"  # row 5: unparseable
+        + "F3,1,100.0,224.6,20,20,101.3,50\n"  # row 6: kPa not hPa
+        + "F1,2,100.0,224.6,20,20,1013,50\n"  # row 7: duplicate
+    )
+    with pytest.raises(ValidationError) as e:
+        read_input(p)
+    msg = str(e.value)
+    assert "row 5" in msg and "'22a.6'" in msg
+    assert "row 6" in msg and "hPa" in msg
+    assert "row 7" in msg and "duplicate" in msg
+
+
+def test_warns_on_temperature_disequilibrium(tmp_path):
+    p = tmp_path / "in.csv"
+    p.write_text(GOOD.replace("20.0,20.2", "18.5,20.2"))
+    _, issues = read_input(p)
+    assert any("equilibrated" in i.message and i.row == 2 for i in issues)
+
+
+def test_missing_column(tmp_path):
+    p = tmp_path / "in.csv"
+    p.write_text("flask_id,replicate\nF1,1\n")
+    with pytest.raises(ValidationError, match="m_empty_g"):
+        read_input(p)
