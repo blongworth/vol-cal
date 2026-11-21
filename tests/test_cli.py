@@ -10,11 +10,34 @@ EXAMPLE = Path(__file__).resolve().parents[1] / "data" / "example_input.csv"
 def test_compute_example(tmp_path, capsys):
     assert main(["compute", str(EXAMPLE), "-o", str(tmp_path)]) == 0
     fl = pl.read_csv(tmp_path / "example_input_flasks.csv")
-    assert fl.height == 11
+    assert fl.height == 20
     assert fl["v20_mean_ml"].is_between(124.5, 125.5).all()
     flagged = fl.filter(~pl.col("qc_pass"))["flask_id"].to_list()
     assert flagged == ["W007"]  # the planted outlier, and only it
     assert (tmp_path / "example_input_replicates.parquet").exists()
+    ses = pl.read_csv(tmp_path / "example_input_sessions.csv")
+    # the planted thermometer fault, and only it
+    assert ses.filter(pl.col("status") == "action")["session"].to_list() == [
+        "2026-11-05"
+    ]
+    assert "out of control" in capsys.readouterr().out
+
+
+def test_exclude_session(tmp_path, capsys):
+    args = [
+        "compute",
+        str(EXAMPLE),
+        "-o",
+        str(tmp_path),
+        "--exclude-session",
+        "2026-11-05",
+    ]
+    assert main(args) == 0
+    ses = pl.read_csv(tmp_path / "example_input_sessions.csv")
+    assert "2026-11-05" not in ses["session"].to_list()
+    assert (ses["status"] != "action").all()
+    rep = pl.read_csv(tmp_path / "example_input_replicates.csv")
+    assert rep.filter(pl.col("session_excluded")).height == 10
 
 
 def test_compute_reports_errors(tmp_path, capsys):

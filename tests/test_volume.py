@@ -63,9 +63,11 @@ def _frame(full_masses, fid="F1"):
 
 def test_qc_flags():
     good = _frame([224.610, 224.612, 224.611], "GOOD")
+    more = [_frame([224.610, 224.612, 224.611], f"G{i}") for i in range(3)]
     bad = _frame([224.610, 224.630, 224.611], "BAD")
     single = _frame([224.610], "ONE")
-    _rep, fl = calibrate(pl.concat([good, bad, single]), Config())
+    # BAD is 1 of 6 flasks: a minority, so it is excluded from the pool
+    _rep, fl = calibrate(pl.concat([good, *more, bad, single]), Config())
     f = {r["flask_id"]: r for r in fl.iter_rows(named=True)}
     assert f["GOOD"]["qc_pass"]
     assert "range" in f["BAD"]["qc_flags"]
@@ -84,3 +86,12 @@ def test_check_weight_scales_mass():
     assert (rep["v20_ml"] / base["v20_ml"]).to_list() == pytest.approx(
         [200 / 200.002] * 2
     )
+
+
+def test_widespread_scatter_is_pooled_not_excluded():
+    good = _frame([224.610, 224.611], "G1")
+    bads = [_frame([224.610, 224.640], f"B{i}") for i in range(3)]
+    _, fl = calibrate(pl.concat([good, *bads]), Config())
+    # 3 of 4 flasks fail range: too many to call outliers, so pool everything
+    assert fl["pooled_excludes"][0] == ""
+    assert fl["pooled_sd_ml"][0] > 0.015

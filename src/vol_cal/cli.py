@@ -2,18 +2,24 @@
 
 import argparse
 import sys
+from dataclasses import fields, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import polars as pl
 
 from vol_cal.io import ValidationError, read_input, template, write_outputs
-from vol_cal.pipeline import Config, calibrate
+from vol_cal.pipeline import Config, analyze_sessions, calibrate
+from vol_cal.uncertainty import TypeB
 
 
 def _compute(a: argparse.Namespace) -> int:
     try:
-        df, issues = read_input(a.input, max_water_air_dt_c=a.max_water_air_dt)
+        df, issues = read_input(
+            a.input,
+            net_mass_range_g=tuple(a.net_mass_range) if a.net_mass_range else None,
+            max_water_air_dt_c=a.max_water_air_dt,
+        )
     except ValidationError as e:
         print(f"Input has errors; nothing written.\n{e}", file=sys.stderr)
         return 1
@@ -25,10 +31,20 @@ def _compute(a: argparse.Namespace) -> int:
         air_method=a.air_method,
         max_range_ml=a.max_range,
         max_expanded_u_ml=a.max_u,
+        exclude_sessions=tuple(a.exclude_session),
+        typeb=_typeb(a.typeb),
     )
     rep, flasks = calibrate(df, cfg)
+    sa = analyze_sessions(rep, cfg)
     stem = a.stem or Path(a.input).stem
-    paths = write_outputs(rep, flasks, a.outdir, stem, parquet=not a.no_parquet)
+    paths = write_outputs(
+        rep,
+        flasks,
+        a.outdir,
+        stem,
+        parquet=not a.no_parquet,
+        sessions=sa.effects if sa else None,
+    )
     with pl.Config(tbl_rows=-1, tbl_cols=-1, tbl_width_chars=200, fmt_str_lengths=60):
         print(
             flasks.select(
@@ -41,12 +57,77 @@ def _compute(a: argparse.Namespace) -> int:
             )
         )
     s_p, dof = flasks["pooled_sd_ml"][0], flasks["pooled_dof"][0]
-    print(f"pooled repeatability s_p = {s_p:.4f} mL (dof {dof})")
+    excl = flasks["pooled_excludes"][0]
+    print(
+        f"pooled repeatability s_p = {s_p:.4f} mL (dof {dof}; "
+        f"excluded: {excl or 'none'})"
+    )
+    n_range = flasks.filter(pl.col("range_ml") > cfg.max_range_ml).height
+    if n_range and not excl:
+        print(
+            f"WARNING: {n_range} of {flasks.height} flasks exceed the replicate range "
+            "limit. That is too many to be isolated bad fills, so all flasks are "
+            "pooled and the scatter counts toward every flask's uncertainty. "
+            "Check the fill/stopper/wipe technique and the water temperature measurement."
+        )
     n_fail = flasks.filter(~pl.col("qc_pass")).height
     print(f"{n_fail} of {flasks.height} flasks flagged")
+    _print_sessions(sa, cfg)
     for p in paths:
         print(f"wrote {p}")
     return 0
+
+
+def _typeb(pairs: list[str]) -> TypeB:
+    """Parse repeated ``--typeb name=value`` into a TypeB."""
+    names = {f.name for f in fields(TypeB)}
+    kw = {}
+    for item in pairs:
+        name, _, value = item.partition("=")
+        if name not in names or not value:
+            raise SystemExit(
+                f"--typeb {item!r}: expected name=value, name one of {sorted(names)}"
+            )
+        kw[name] = float(value)
+    return replace(TypeB(), **kw)
+
+
+def _print_sessions(sa, cfg: Config) -> None:
+    if cfg.exclude_sessions:
+        print(f"excluded sessions: {', '.join(cfg.exclude_sessions)}")
+    if sa is None:
+        print(
+            "session analysis: not possible (need >=2 sessions linked by shared flasks)"
+        )
+        return
+    print(
+        f"\nsessions: repeatability s_r = {sa.s_repeat_ml:.4f} mL (dof {sa.dof_repeat}), "
+        f"between-session s_s = {sa.s_session_ml:.4f} mL, "
+        f"session effect p = {sa.f_p_value:.2g}"
+    )
+    with pl.Config(tbl_rows=-1, tbl_cols=-1, tbl_width_chars=200):
+        print(
+            sa.effects.select(
+                "session",
+                "n_flasks",
+                pl.col("offset_ml").round(4),
+                pl.col("se_ml").round(4),
+                pl.col("z").round(1),
+                "status",
+            )
+        )
+    if sa.dropped_sessions:
+        print(
+            "WARNING: sessions sharing no flasks with the rest were left out: "
+            + ", ".join(sa.dropped_sessions)
+        )
+    bad = sa.effects.filter(pl.col("status") == "action")["session"].to_list()
+    if bad:
+        print(
+            f"WARNING: session(s) {', '.join(bad)} out of control (|z| > 3). "
+            "Investigate (thermometer, balance, water) and, if there is a cause, "
+            "re-run with --exclude-session."
+        )
 
 
 def _template(a: argparse.Namespace) -> int:
@@ -142,6 +223,27 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--max-range", type=float, default=0.010, help="QC limit, mL")
     c.add_argument("--max-u", type=float, default=0.010, help="QC limit on U, mL")
     c.add_argument("--max-water-air-dt", type=float, default=1.0, help="degC")
+    c.add_argument(
+        "--net-mass-range",
+        type=float,
+        nargs=2,
+        metavar=("LO", "HI"),
+        help="warn outside this net water mass, g (default: median +/-3 %%)",
+    )
+    c.add_argument(
+        "--typeb",
+        action="append",
+        default=[],
+        metavar="NAME=U",
+        help="override a Type B standard uncertainty, e.g. p_air_hpa=2; repeatable",
+    )
+    c.add_argument(
+        "--exclude-session",
+        action="append",
+        default=[],
+        metavar="SESSION",
+        help="drop a session (label or UTC date) from the statistics; repeatable",
+    )
     c.set_defaults(func=_compute)
 
     k = sub.add_parser("capture", help="log weights from a Mettler balance (MT-SICS)")

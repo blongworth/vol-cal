@@ -21,6 +21,7 @@ REQUIRED = [
     "rh_pct",
 ]
 OPTIONAL = [
+    "session",
     "datetime_utc",
     "operator",
     "balance_id",
@@ -32,6 +33,7 @@ OPTIONAL = [
 COLUMNS = [
     "flask_id",
     "replicate",
+    "session",
     "datetime_utc",
     "operator",
     "balance_id",
@@ -57,7 +59,7 @@ FLOAT_COLS = [
     "check_mass_reading_g",
     "alpha_per_c",
 ]
-STRING_COLS = ["flask_id", "operator", "balance_id", "notes"]
+STRING_COLS = ["flask_id", "session", "operator", "balance_id", "notes"]
 
 # Plausibility limits: (column, low, high, message)
 RANGES = [
@@ -92,11 +94,12 @@ def template(path: str | Path) -> Path:
 
 def read_input(
     path: str | Path,
-    net_mass_range_g: tuple[float, float] = (115.0, 135.0),
+    net_mass_range_g: tuple[float, float] | None = None,
     max_water_air_dt_c: float = 1.0,
 ) -> tuple[pl.DataFrame, list[Issue]]:
     """Read and validate an input CSV.
 
+    ``net_mass_range_g`` defaults to +/-3 % around the file's median net mass.
     Returns the typed frame and a list of warnings. Raises
     :class:`ValidationError` listing all errors if any are found.
     """
@@ -162,7 +165,12 @@ def read_input(
             issues.append(Issue("error", r, f"{msg} ({v})"))
 
     net = df.with_columns(net=pl.col("m_full_g") - pl.col("m_empty_g"))
-    lo, hi = net_mass_range_g
+    if net_mass_range_g is None:
+        # flask size varies between batches: flag rows far from the file median
+        med = net["net"].median()
+        lo, hi = (round(med * 0.97, 1), round(med * 1.03, 1)) if med else (0, 1e9)
+    else:
+        lo, hi = net_mass_range_g
     for r, v in (
         net.filter((pl.col("net") < lo) | (pl.col("net") > hi))
         .select("sheet_row", "net")
@@ -197,6 +205,18 @@ def read_input(
             )
         )
 
+    no_session = df.filter(
+        pl.col("session").is_null() & pl.col("datetime_utc").is_null()
+    )
+    for r in no_session["sheet_row"]:
+        issues.append(
+            Issue(
+                "warning",
+                r,
+                "no session or datetime_utc; row left out of the session analysis",
+            )
+        )
+
     errors = [i for i in issues if i.level == "error"]
     if errors:
         raise ValidationError("\n".join(str(i) for i in sorted(errors, key=_key)))
@@ -213,12 +233,16 @@ def write_outputs(
     outdir: str | Path,
     stem: str,
     parquet: bool = True,
+    sessions: pl.DataFrame | None = None,
 ) -> list[Path]:
-    """Write ``<stem>_replicates`` and ``<stem>_flasks`` as CSV (and Parquet)."""
+    """Write ``<stem>_replicates``, ``_flasks`` (and ``_sessions``) as CSV/Parquet."""
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     paths = []
-    for name, df in (("replicates", replicates), ("flasks", flasks)):
+    tables = [("replicates", replicates), ("flasks", flasks)]
+    if sessions is not None:
+        tables.append(("sessions", sessions))
+    for name, df in tables:
         csv = outdir / f"{stem}_{name}.csv"
         _for_csv(df).write_csv(csv)
         paths.append(csv)

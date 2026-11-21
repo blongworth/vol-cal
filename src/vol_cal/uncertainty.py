@@ -152,7 +152,7 @@ def effect_test(replicates: pl.DataFrame, by: str, min_group: int = 3) -> dict:
     """Screen for a systematic effect (e.g. replicate order, operator).
 
     Uses deviations from each flask's mean, grouped by ``by``, in a one-way
-    ANOVA. Deviations within a flask are not strictly independent, so treat
+    ANOVA; with exactly two levels a paired t-test on per-flask differences. Deviations within a flask are not strictly independent, so treat
     the p-value as a screening indicator, not a formal test. Groups with
     fewer than ``min_group`` rows are dropped.
     """
@@ -171,9 +171,19 @@ def effect_test(replicates: pl.DataFrame, by: str, min_group: int = 3) -> dict:
         .sort(by)
     )
     if len(groups) < 2:
-        return {"by": by, "p_value": float("nan"), "groups": means}
+        return {"by": by, "p_value": float("nan"), "groups": means, "test": None}
+    if len(groups) == 2:
+        # Two levels with each flask seen once at each: deviations are mirror
+        # images, so ANOVA overstates significance. Use a paired t-test.
+        levels = means[by].to_list()
+        w = d.group_by("flask_id", by).agg(pl.col("v20_ml").mean())
+        w = w.pivot(on=by, index="flask_id", values="v20_ml").drop_nulls()
+        if w.height >= 3:
+            diff = w[str(levels[1])] - w[str(levels[0])]
+            p = float(stats.ttest_1samp(diff.to_numpy(), 0.0).pvalue)
+            return {"by": by, "p_value": p, "groups": means, "test": "paired t"}
     p = float(stats.f_oneway(*groups).pvalue)
-    return {"by": by, "p_value": p, "groups": means}
+    return {"by": by, "p_value": p, "groups": means, "test": "one-way ANOVA"}
 
 
 def control_chart(replicates: pl.DataFrame, flask_id: str) -> pl.DataFrame:
@@ -191,4 +201,151 @@ def control_chart(replicates: pl.DataFrame, flask_id: str) -> pl.DataFrame:
         .when((pl.col("v20_ml") - mean).abs() > 2 * sd)
         .then(pl.lit("warning"))
         .otherwise(pl.lit("ok")),
+    )
+
+
+@dataclass
+class SessionAnalysis:
+    """Result of the flask + session fixed-effects fit.
+
+    ``effects`` has one row per session: offset_ml (relative to the in-control mean),
+    se_ml, z = offset/se, and a control status (|z| > 2 warning, > 3 action).
+    """
+
+    effects: pl.DataFrame
+    s_repeat_ml: float  # within-session repeatability (residual SD)
+    dof_repeat: int
+    s_session_ml: float  # between-session reproducibility SD (random-effect estimate)
+    f_p_value: float  # H0: no session effect
+    n_components: int  # >1 means some sessions share no flasks with others
+    dropped_sessions: list[str]  # sessions outside the largest connected group
+
+
+def _components(pairs: list[tuple[str, str]]) -> list[set[str]]:
+    """Connected groups of sessions, linked when they share a flask."""
+    parent: dict[str, str] = {}
+
+    def find(x: str) -> str:
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for f, s in pairs:
+        parent[find("F:" + f)] = find("S:" + s)
+    groups: dict[str, set[str]] = {}
+    for node in list(parent):
+        if node.startswith("S:"):
+            groups.setdefault(find(node), set()).add(node[2:])
+    return sorted(groups.values(), key=len, reverse=True)
+
+
+def session_effects(
+    replicates: pl.DataFrame,
+    session_col: str = "session_key",
+    exclude: list[str] | None = None,
+) -> SessionAnalysis | None:
+    """Estimate per-session offsets from repeat fills of *different* flasks.
+
+    Fits V20 = flask_i + session_j + error by least squares. Each offset is
+    "this session relative to the average in-control session": offsets are
+    first centred on all sessions, then re-centred on those within 3 SE of
+    the median session. It works without a dedicated check flask
+    as long as sessions are linked through flasks measured in more than one of
+    them; only the largest linked group of sessions is used.
+
+    Returns None when fewer than two linked sessions or no residual dof.
+    """
+    d = replicates.filter(
+        pl.col(session_col).is_not_null() & ~pl.col("flask_id").is_in(exclude or [])
+    )
+    comps = _components(list(d.select("flask_id", session_col).unique().iter_rows()))
+    if not comps or len(comps[0]) < 2:
+        return None
+    keep = comps[0]
+    dropped = sorted(set().union(*comps[1:])) if len(comps) > 1 else []
+    d = d.filter(pl.col(session_col).is_in(sorted(keep)))
+
+    flasks = sorted(d["flask_id"].unique().to_list())
+    sessions = sorted(d[session_col].unique().to_list())
+    fi = {f: i for i, f in enumerate(flasks)}
+    si = {s: i for i, s in enumerate(sessions)}
+    n, nf, ns = d.height, len(flasks), len(sessions)
+    dof = n - nf - (ns - 1)
+    if dof <= 0:
+        return None
+
+    y = d["v20_ml"].to_numpy()
+    x = np.zeros((n, nf + ns - 1))
+    for row, (f, s) in enumerate(d.select("flask_id", session_col).iter_rows()):
+        x[row, fi[f]] = 1.0
+        j = si[s]
+        if j < ns - 1:
+            x[row, nf + j] = 1.0
+        else:  # sum-to-zero coding: last session = -(sum of the others)
+            x[row, nf:] = -1.0
+    coef, *_ = np.linalg.lstsq(x, y, rcond=None)
+    rss = float(np.sum((y - x @ coef) ** 2))
+    sigma2 = rss / dof
+    cov = sigma2 * np.linalg.pinv(x.T @ x)
+
+    lmat = np.vstack([np.eye(ns - 1), -np.ones((1, ns - 1))])
+    cov_s = cov[nf:, nf:]
+
+    def centred(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        # offsets relative to the mean of the sessions in ``mask``
+        w = mask / mask.sum()
+        a = (np.eye(ns) - np.outer(np.ones(ns), w)) @ lmat
+        return a @ coef[nf:], np.sqrt(np.diag(a @ cov_s @ a.T))
+
+    # Centre on all sessions, then re-centre on the in-control ones (within 3 SE
+    # of the median session) so one bad session does not drag the others.
+    offsets, se = centred(np.ones(ns))
+    in_control = np.abs(offsets - np.median(offsets)) <= 3 * se
+    if 0 < in_control.sum() < ns:
+        offsets, se = centred(in_control.astype(float))
+
+    # F-test against the flask-only model
+    rss0 = float(
+        d.select(
+            ((pl.col("v20_ml") - pl.col("v20_ml").mean().over("flask_id")) ** 2).sum()
+        ).item()
+    )
+    f_stat = ((rss0 - rss) / (ns - 1)) / sigma2 if sigma2 > 0 else np.inf
+    p = float(stats.f.sf(f_stat, ns - 1, dof))
+
+    # Method-of-moments between-session SD: spread of offsets beyond their noise
+    s_session = float(np.sqrt(max(0.0, np.var(offsets, ddof=1) - np.mean(se**2))))
+
+    counts = d.group_by(session_col).agg(
+        n_rows=pl.len(),
+        n_flasks=pl.col("flask_id").n_unique(),
+        first_utc=pl.col("datetime_utc").min(),
+    )
+    with np.errstate(divide="ignore", invalid="ignore"):
+        z = np.where(se > 0, offsets / se, np.nan)
+    effects = (
+        pl.DataFrame(
+            {
+                "session": sessions,
+                "offset_ml": offsets,
+                "se_ml": se,
+                "z": z,
+                "status": np.where(
+                    np.abs(z) > 3, "action", np.where(np.abs(z) > 2, "warning", "ok")
+                ),
+            }
+        )
+        .join(counts.rename({session_col: "session"}), on="session")
+        .sort("first_utc", "session", nulls_last=True)
+    )
+    return SessionAnalysis(
+        effects=effects,
+        s_repeat_ml=float(np.sqrt(sigma2)),
+        dof_repeat=dof,
+        s_session_ml=s_session,
+        f_p_value=p,
+        n_components=len(comps),
+        dropped_sessions=dropped,
     )

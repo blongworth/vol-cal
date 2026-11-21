@@ -4,10 +4,10 @@ import pytest
 from vol_cal.io import COLUMNS, ValidationError, read_input, template
 
 GOOD = (
-    "flask_id,replicate,m_empty_g,m_full_g,t_water_c,t_air_c,p_air_hpa,rh_pct\n"
-    "F1,1,100.000,224.610,20.0,20.2,1013,50\n"
-    ",,,,,,,\n"
-    "F1,2,100.001,224.612,20.1,20.2,1013,50\n"
+    "flask_id,replicate,session,m_empty_g,m_full_g,t_water_c,t_air_c,p_air_hpa,rh_pct\n"
+    "F1,1,A,100.000,224.610,20.0,20.2,1013,50\n"
+    ",,,,,,,,\n"
+    "F1,2,B,100.001,224.612,20.1,20.2,1013,50\n"
 )
 
 
@@ -29,9 +29,9 @@ def test_reports_bad_values_with_sheet_rows(tmp_path):
     p = tmp_path / "in.csv"
     p.write_text(
         GOOD
-        + "F2,1,100.0,22a.6,20,20,1013,50\n"  # row 5: unparseable
-        + "F3,1,100.0,224.6,20,20,101.3,50\n"  # row 6: kPa not hPa
-        + "F1,2,100.0,224.6,20,20,1013,50\n"  # row 7: duplicate
+        + "F2,1,A,100.0,22a.6,20,20,1013,50\n"  # row 5: unparseable
+        + "F3,1,A,100.0,224.6,20,20,101.3,50\n"  # row 6: kPa not hPa
+        + "F1,2,A,100.0,224.6,20,20,1013,50\n"  # row 7: duplicate
     )
     with pytest.raises(ValidationError) as e:
         read_input(p)
@@ -53,3 +53,10 @@ def test_missing_column(tmp_path):
     p.write_text("flask_id,replicate\nF1,1\n")
     with pytest.raises(ValidationError, match="m_empty_g"):
         read_input(p)
+
+
+def test_warns_without_session_or_datetime(tmp_path):
+    p = tmp_path / "in.csv"
+    p.write_text(GOOD.replace(",B,", ",,"))
+    _, issues = read_input(p)
+    assert [i.row for i in issues if "session" in i.message] == [4]

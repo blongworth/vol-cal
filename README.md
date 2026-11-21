@@ -24,26 +24,27 @@ uv run pytest
 2. Weigh the empty, dry flask with its stopper in place → `m_empty_g`.
 3. Fill with DI water and measure the water temperature (calibrated probe, 0.01 °C) → `t_water_c`. Seat the stopper with no bubbles, wipe the outside dry, and weigh → `m_full_g`.
 4. Record the air temperature, barometric pressure (hPa) and RH at the balance.
-5. Do **≥ 2 (preferably 3) replicates per flask on different days**, re-drying the flask between them.
-6. Measure one **check flask** in every session. Its control chart (≥ 12 points to set limits) tracks whether the process stays in control.
+5. Do **≥ 2 (preferably 3) replicates per flask in different sessions (days)**, re-drying the flask between them. Mix the flasks so that every session shares flasks with other sessions.
+6. No dedicated check flask is needed. Session-to-session control comes from the flasks themselves (see *Session analysis* below). At the start of a new campaign, re-fill 2–3 previously calibrated flasks and include the old data, so the two campaigns are linked.
 
 ## Data entry
 
 Each row is one replicate. Get a blank sheet with `uv run vol-cal template`, or paste this header into row 1 of a Google Sheet:
 
 ```
-flask_id,replicate,datetime_utc,operator,balance_id,m_empty_g,m_full_g,t_water_c,t_air_c,p_air_hpa,rh_pct,check_mass_cert_g,check_mass_reading_g,alpha_per_c,notes
+flask_id,replicate,session,datetime_utc,operator,balance_id,m_empty_g,m_full_g,t_water_c,t_air_c,p_air_hpa,rh_pct,check_mass_cert_g,check_mass_reading_g,alpha_per_c,notes
 ```
 
 - **Required:** `flask_id`, `replicate`, `m_empty_g`, `m_full_g`, `t_water_c`, `t_air_c`, `p_air_hpa` (**hPa**), `rh_pct`.
 - **Optional:**
+  - `session`: a label for the weighing session. If blank, the UTC date from `datetime_utc` is used.
   - `check_mass_cert_g` / `check_mass_reading_g`: certified value and balance reading of a check weight. Their ratio corrects the balance scale. Leave both blank to use 1.
   - `alpha_per_c`: glass expansion coefficient. Defaults to 1.0e-5 /°C (borosilicate); use 2.5e-5 for soda-lime.
 
 Validation reports problems by spreadsheet row and never silently fixes them:
 
 - **Errors (nothing is written):** missing or unparseable values, duplicate flask/replicate pairs, and out-of-range readings (temperature outside 15–30 °C, pressure outside 900–1100 hPa).
-- **Warnings:** net water mass outside 115–135 g, and water vs. air temperature differing by more than 1 °C.
+- **Warnings:** net water mass more than 3 % from the file's median (or outside `--net-mass-range LO HI`), water vs. air temperature differing by more than 1 °C, and rows with neither `session` nor `datetime_utc`.
 
 ### Faster entry from a Mettler Toledo balance
 
@@ -74,22 +75,56 @@ This writes:
 - `out/<name>_replicates.csv` and `.parquet`: every input row plus ρ_w, ρ_a, the buoyancy factor, V_t, V₂₀ and the deviation from the flask mean.
 - `out/<name>_flasks.csv` and `.parquet`: per flask:
   - mean V₂₀, SD, range
-  - u_A (pooled repeatability / √n), u_B (GUM propagation), u_c and U (k=2)
+  - u_A = √(s_r²/n + s_s²/k) for n fills over k sessions; u_B (GUM propagation); u_c and U (k=2)
   - F-test p-value against the pooled variance
   - `qc_pass` / `qc_flags`
+  - `session_notes`: out-of-control sessions the flask was measured in (not a QC failure)
+- `out/<name>_sessions.csv` and `.parquet`: per-session offset, SE, z and status.
 
 Import `*_flasks.csv` into Google Sheets as the results tab (File → Import → Insert new sheet). The CSV is rounded for readability; the Parquet files keep full precision.
 
-Options: `--alpha`, `--air-method jones`, `--air-free-water`, `--max-range`, `--max-u`, `--no-parquet`. Type B input uncertainties (thermometer, balance, barometer, etc.) are in `vol_cal.uncertainty.TypeB`; set them from your own calibration certificates.
+Options: `--alpha`, `--air-method jones`, `--air-free-water`, `--max-range`, `--max-u`, `--exclude-session SESSION` (repeatable), `--net-mass-range LO HI`, `--typeb NAME=U` (repeatable), `--no-parquet`.
+
+Raise the Type B uncertainty of any reading that was not measured at the balance. For example, with pressure from a nearby weather station and an assumed lab humidity, use `--typeb p_air_hpa=2 --typeb rh_pct=10`.
+
+Repeatability is pooled across flasks. Flasks that fail the range check are left out of the pool only while they are a minority (≤ 25 % of flasks). Beyond that the scatter is treated as the process itself and counts toward every flask's uncertainty. Type B input uncertainties (thermometer, balance, barometer, etc.) are in `vol_cal.uncertainty.TypeB`; set them from your own calibration certificates.
+
+## Session analysis (process control without a check flask)
+
+NIST SOP 14 recommends a check-standard flask measured in every session. Here the flasks being calibrated serve the same purpose. The fit is `V20 = flask + session offset + scatter`, solved by least squares, which gives:
+
+- each session's offset from the in-control mean, with its standard error. Because each offset is averaged over every flask filled that day, it is more sensitive than a single check-flask fill.
+- the within-session repeatability s_r and the between-session reproducibility s_s.
+
+A session with |z| > 3 is reported as out of control, and the flasks measured in it are listed in `session_notes`. If you find a cause (thermometer, balance, water), re-run with `--exclude-session`. Sessions that share no flasks with the rest are left out with a warning. A bias common to every session is not detectable this way; that is what the Type B budget and instrument calibration cover. `vol_cal.uncertainty.control_chart()` is still available if you do run a check flask.
 
 ## Notebook
 
 ```sh
 uv run marimo edit notebooks/calibration_explained.py        # interactive
 uv run marimo export html notebooks/calibration_explained.py -o out/calibration_explained.html
+# your own data, with larger pressure/RH uncertainties:
+uv run marimo export html notebooks/calibration_explained.py -o out/report.html -- \
+    --csv "$PWD/data/cgsn/cgsn_2026-11-21_input.csv" --u-p 2 --u-rh 10
 ```
 
-`data/example_input.csv` is **synthetic** data, generated by `scripts/make_example_data.py` with a planted outlier in flask W007. It is not real measurements.
+## Converting the CGSN sheet
+
+`scripts/convert_cgsn_sheet.py` maps the CGSN Google Sheet's column layout to the vol-cal input format:
+
+- It uses only the left block of the sheet.
+- It drops rows with a bottle ID but no masses yet.
+- It keeps the sheet's own 20 °C volume in `notes`, for comparison.
+
+The sheet has no pressure or humidity columns, so pass them on the command line:
+
+```sh
+uv run python scripts/convert_cgsn_sheet.py "SHEET.csv" data/cgsn/cgsn_2026-11-21_input.csv \
+    --session 2026-11-21 --p-air-hpa 1027.3 --rh-pct 40 \
+    --source-note "p: NOAA 8447930 Woods Hole daily mean; RH assumed typical dry lab"
+```
+
+`data/example_input.csv` is **synthetic** data, generated by `scripts/make_example_data.py`, not real measurements. It has 20 flasks × 3 replicates over 6 sessions, a planted outlier in flask W007, and a planted thermometer fault on 2026-11-05 (reading 0.2 °C low).
 
 ## Using V₂₀ in the O₂ calculation
 
