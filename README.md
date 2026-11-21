@@ -20,16 +20,29 @@ uv run pytest
 
 ## Lab procedure (per replicate)
 
-1. Clean and dry each flask **with its own stopper**. Flasks and DI water should sit in the balance room until they are at room temperature (within 1 °C).
-2. Weigh the empty, dry flask with its stopper in place → `m_empty_g`.
-3. Fill with DI water and measure the water temperature (calibrated probe, 0.01 °C) → `t_water_c`. Seat the stopper with no bubbles, wipe the outside dry, and weigh → `m_full_g`.
-4. Record the air temperature, barometric pressure (hPa) and RH at the balance.
-5. Do **≥ 2 (preferably 3) replicates per flask in different sessions (days)**, re-drying the flask between them. Mix the flasks so that every session shares flasks with other sessions.
-6. No dedicated check flask is needed. Session-to-session control comes from the flasks themselves (see *Session analysis* below). At the start of a new campaign, re-fill 2–3 previously calibrated flasks and include the old data, so the two campaigns are linked.
+1. **Prepare the water the day before.** Type I (nanopure, 18.2 MΩ·cm) water is pure enough, but don't fill flasks straight from the dispenser:
+   - It is usually not at room temperature; the pump and UV lamp tend to warm it.
+   - It is often supersaturated with air, so bubbles form on the walls and under the stopper. One 1 µL bubble is 0.001 mL, a third of the ±0.003 mL target.
+   - Water colder than the room is the worse direction: it expands after stoppering and can push water out past the stopper, and dew can form on the outside.
+
+   Fill a clean glass or HDPE carboy, loosely cover it, and leave it in the balance room overnight. Before starting, check the water is within 0.5 °C of the air.
+2. Clean and dry each flask **with its own stopper**, and let the flasks reach room temperature in the balance room.
+3. Weigh the empty, dry flask with its stopper in place → `m_empty_g`.
+4. Fill from the carboy with a siphon or tube to the bottom of the flask; don't pour, which whips air back in. Measure the water temperature **at the moment you seat the stopper**, in the flask or the carboy (calibrated probe, 0.01 °C) → `t_water_c`. Seating the stopper fixes the mass of water, so this is the temperature its density is calculated at, and it is also used as the glass temperature. Later warming or cooling doesn't matter.
+5. Seat the stopper with no bubbles, wipe the outside dry, and weigh → `m_full_g`.
+6. Record the air temperature, barometric pressure (hPa) and RH **at the balance, when you weigh** (they set the air buoyancy). If the empty and full weighings are on different days, record the conditions at the full weighing. A change in air density between the two weighings shifts V₂₀ by less than 0.001 mL.
+7. Do **≥ 2 (preferably 3) replicates per flask in different sessions (days)**, re-drying the flask between them. Mix the flasks so that every session shares flasks with other sessions.
+8. No dedicated check flask is needed. Session-to-session control comes from the flasks themselves (see *Session analysis* below). At the start of a new campaign, re-fill 2–3 previously calibrated flasks and include the old data, so the two campaigns are linked.
 
 ## Data entry
 
-Each row is one replicate. Get a blank sheet with `uv run vol-cal template`, or paste this header into row 1 of a Google Sheet:
+Each row is one replicate. Get a sheet pre-filled with flask IDs and replicate numbers (rows ordered round by round, so each round can be one session):
+
+```sh
+uv run vol-cal template my_batch.csv --flasks A-01 A-02 A-03 --replicates 3
+```
+
+`templates/cgsn_flask_cal_template.csv` is one for the CGSN flasks. Rows with only an ID and replicate are skipped by `compute` with a warning, so a partly filled sheet can be computed at any time. A row that is only half filled in is still an error. You can also paste this header into row 1 of a Google Sheet:
 
 ```
 flask_id,replicate,session,datetime_utc,operator,balance_id,m_empty_g,m_full_g,t_water_c,t_air_c,p_air_hpa,rh_pct,check_mass_cert_g,check_mass_reading_g,alpha_per_c,notes
