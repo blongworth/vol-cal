@@ -85,8 +85,8 @@ Validation reports problems by spreadsheet row and never silently fixes them:
 1. **Hardware.** Connect the DPS310 by STEMMA QT cable and keep it **off the board, near the balance**. The Feather and display warm the air around them.
 2. **Install.**
    - Install CircuitPython on the Feather.
-   - Copy `boot.py` and `code.py` to the `CIRCUITPY` drive.
-   - Install the libraries on the board with `circup install adafruit_dps310 adafruit_il0373 adafruit_display_text`, running circup through uv, e.g. `uvx circup install …`.
+   - Copy `boot.py`, `code.py`, `screen.py` and the `fonts/` folder to the `CIRCUITPY` drive.
+   - Install the libraries on the board with `circup install adafruit_dps310 adafruit_il0373 adafruit_bitmap_font`, running circup through uv, e.g. `uvx circup install …`.
    - Unplug and replug the Feather. `boot.py` only takes effect after a hard reset.
 3. **Find the data port.** The board shows up as two ports, e.g. `/dev/cu.usbmodem1101` (REPL) and `/dev/cu.usbmodem1103` (data). The data port is the second one. Check it with `screen /dev/cu.usbmodem1103 115200`: typing `I` should reply `ID DPS310 vol-cal-env 1`, and `R` should reply `ENV t_air_c=… p_air_hpa=… n=30 span_s=29`.
 4. **Capture.**
@@ -103,6 +103,14 @@ Validation reports problems by spreadsheet row and never silently fixes them:
 6. **Uncertainties for `compute`.** Use the datasheet accuracy, `--typeb t_air_c=0.5 --typeb p_air_hpa=1`. The Type B total stays at about 0.0034 mL, because water temperature dominates it.
 
 To try it without hardware, run `uv run python scripts/fake_env.py` and pass the port it prints to `--env-port`. If your FeatherWing is a newer SSD1680 revision, set `DISPLAY_DRIVER = "ssd1680"` and add `adafruit_ssd1680` to the circup install.
+
+The display uses DejaVu Sans bitmap fonts in `fonts/` (license in `fonts/LICENSE_DEJAVU`). To change the layout, edit `screen.py` and preview it on the desktop:
+
+```sh
+uv run --no-project --with adafruit-circuitpython-bitmap-font python scripts/preview_eink.py out/eink.png
+```
+
+To change font sizes, edit `FONTS` in `scripts/make_eink_fonts.py` and regenerate the fonts (run with `uv run --with freetype-py`; see the script's docstring).
 
 ## Compute
 

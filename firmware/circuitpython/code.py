@@ -10,16 +10,15 @@
 #   L <text>  -> OK                  (shown as "last" line on the display)
 #   other     -> E unknown
 #
-# Libraries (CircuitPython bundle): adafruit_dps310, adafruit_il0373,
-# adafruit_display_text   ->  circup install adafruit_dps310 adafruit_il0373 adafruit_display_text
+# Files on CIRCUITPY: boot.py, code.py, screen.py, fonts/*.bdf
+# Libraries (CircuitPython bundle):
+#   circup install adafruit_dps310 adafruit_il0373 adafruit_bitmap_font
 
 import time
 
 import board
 import displayio
-import terminalio
 import usb_cdc
-from adafruit_display_text import label
 from adafruit_dps310.basic import DPS310
 
 try:  # CircuitPython >= 9
@@ -28,7 +27,7 @@ except ImportError:  # CircuitPython 8
     FourWire = displayio.FourWire
 
 # ---- settings ---------------------------------------------------------------
-T_OFFSET_C = 0.0  # added to DPS310 temperature; set from a reference thermometer
+T_OFFSET_C = -0.71  # added to DPS310 temperature; set from a reference thermometer
 P_OFFSET_HPA = 0.0  # added to DPS310 pressure; set from a reference barometer
 SAMPLE_S = 1.0  # sensor read interval
 WINDOW = 30  # samples in the running mean (WINDOW * SAMPLE_S seconds)
@@ -86,26 +85,18 @@ def make_display():
     )
 
 
-display = make_display()
-group = displayio.Group()
-bg = displayio.Bitmap(296, 128, 1)
-palette = displayio.Palette(1)
-palette[0] = 0xFFFFFF
-group.append(displayio.TileGrid(bg, pixel_shader=palette))
-t_label = label.Label(terminalio.FONT, text="--.-- C", color=0x000000, scale=3)
-t_label.anchor_point, t_label.anchored_position = (0, 0), (6, 4)
-p_label = label.Label(terminalio.FONT, text="----.-- hPa", color=0x000000, scale=3)
-p_label.anchor_point, p_label.anchored_position = (0, 0), (6, 44)
-last_label = label.Label(terminalio.FONT, text="last: -", color=0x000000, scale=1)
-last_label.anchor_point, last_label.anchored_position = (0, 0), (6, 92)
-info_label = label.Label(terminalio.FONT, text="", color=0x000000, scale=1)
-info_label.anchor_point, info_label.anchored_position = (0, 0), (6, 110)
-for lbl in (t_label, p_label, last_label, info_label):
-    group.append(lbl)
 try:
-    display.root_group = group  # CircuitPython >= 8.1
-except AttributeError:
-    display.show(group)
+    from screen import Screen
+
+    display = make_display()
+    screen = Screen()
+    try:
+        display.root_group = screen.group  # CircuitPython >= 8.1
+    except AttributeError:
+        display.show(screen.group)
+except (ImportError, OSError, RuntimeError, ValueError) as e:  # keep serving serial
+    print("display disabled:", e)
+    display = None
 
 shown = {"t": None, "p": None, "last": None}
 last_text = "-"
@@ -113,9 +104,9 @@ last_text = "-"
 
 def maybe_redraw():
     """Refresh the e-ink only when allowed and something changed noticeably."""
-    if len(samples) < MIN_SAMPLES or display.time_to_refresh > 0:
+    if display is None or len(samples) < MIN_SAMPLES or display.time_to_refresh > 0:
         return
-    t, p, n, span = mean_tp()
+    t, p, _n, span = mean_tp()
     changed = (
         shown["t"] is None
         or abs(t - shown["t"]) >= REDRAW_DT_C
@@ -124,10 +115,7 @@ def maybe_redraw():
     )
     if not changed:
         return
-    t_label.text = f"{t:.2f} C"
-    p_label.text = f"{p:.2f} hPa"
-    last_label.text = f"last: {last_text}"[:48]
-    info_label.text = f"{span:.0f} s mean of {n}   up {time.monotonic() / 60:.0f} min"
+    screen.draw(t, p, last_text[:24], f"{span:.0f} s mean")
     display.refresh()
     shown.update(t=t, p=p, last=last_text)
 
