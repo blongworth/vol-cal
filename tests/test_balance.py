@@ -21,6 +21,10 @@ def test_parse_stable(line, value):
     assert r.value == value and r.unit == "g"
 
 
+def test_parse_keeps_balance_text():
+    assert parse_weight("S S    303.5390 g").text == "303.5390"
+
+
 @pytest.mark.parametrize(
     "line", ["S I", "S +", "S -", "ES", "ET", "EL", "S D 12.3 g", "junk"]
 )

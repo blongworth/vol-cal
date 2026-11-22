@@ -149,6 +149,18 @@ def _ask(prompt: str, default: str | None = None) -> str:
     return v or (default or "")
 
 
+def _ask_number(prompt: str) -> str:
+    """Ask until a number is typed; no default, so every value is entered fresh."""
+    while True:
+        v = _ask(prompt)
+        try:
+            float(v)
+        except ValueError:
+            print(f"  {v!r} is not a number" if v else "  required")
+            continue
+        return v
+
+
 def _capture(a: argparse.Namespace) -> int:
     from vol_cal.balance import BalanceError, MettlerBalance, upsert_reading
 
@@ -169,15 +181,15 @@ def _capture(a: argparse.Namespace) -> int:
                 "rh_pct": _ask("  relative humidity, %"),
             }
         rep_default = "1"
-        t_water = None
         while True:
             fid = _ask("\nflask_id (blank to finish)")
             if not fid:
                 break
             rep = int(_ask("replicate", rep_default))
             rep_default = str(rep)
+            t_water = None
             if a.stage == "full":
-                t_water = _ask("water temperature at fill, degC", t_water)
+                t_water = _ask_number("water temperature at stoppering, degC")
             input(f"place {fid} ({a.stage}) on the pan, close doors, press Enter...")
             try:
                 r = bal.weigh_stable()
@@ -185,7 +197,7 @@ def _capture(a: argparse.Namespace) -> int:
                 print(f"  NOT recorded: {e}")
                 continue
             col = "m_empty_g" if a.stage == "empty" else "m_full_g"
-            values = {col: f"{r.value}", "balance_id": serial_no or None}
+            values = {col: r.text, "balance_id": serial_no or None}
             if a.operator:
                 values["operator"] = a.operator
             if a.stage == "full":
@@ -194,7 +206,7 @@ def _capture(a: argparse.Namespace) -> int:
                     "datetime_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 }
             upsert_reading(a.csv, (fid, rep), values)
-            print(f"  {fid} rep {rep} {col} = {r.value} g  -> {a.csv}")
+            print(f"  {fid} rep {rep} {col} = {r.text} g  -> {a.csv}")
     finally:
         bal.close()
     return 0

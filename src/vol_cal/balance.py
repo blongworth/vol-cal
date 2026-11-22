@@ -36,6 +36,7 @@ _WEIGHT = re.compile(r"^S\s+S\s+(-?\d+(?:\.\d+)?)\s+(\S+)\s*$")
 class Reading:
     value: float
     unit: str
+    text: str  # the value exactly as the balance sent it (keeps trailing zeros)
 
 
 def parse_weight(line: str) -> Reading:
@@ -45,7 +46,7 @@ def parse_weight(line: str) -> Reading:
         raise BalanceError(f"{line}: {_ERRORS[line]}")
     m = _WEIGHT.match(line)
     if m:
-        return Reading(float(m.group(1)), m.group(2))
+        return Reading(float(m.group(1)), m.group(2), m.group(1))
     parts = line.split()
     if len(parts) >= 2 and parts[0] == "S" and parts[1] in _STATUS:
         raise BalanceError(f"{line!r}: {_STATUS[parts[1]]}")
