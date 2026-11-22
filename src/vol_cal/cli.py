@@ -161,10 +161,44 @@ def _ask_number(prompt: str) -> str:
         return v
 
 
+def _open_env(a: argparse.Namespace):
+    """Open the DPS310 logger if --env-port was given for a full-stage capture."""
+    if not a.env_port or a.stage != "full":
+        return None
+    from vol_cal.envsensor import EnvSensor, EnvSensorError
+
+    env = EnvSensor(a.env_port)
+    try:
+        ident = env.ident()
+    except EnvSensorError as e:
+        env.close()
+        raise SystemExit(f"air logger on {a.env_port} did not answer: {e}") from e
+    print(f"connected to air logger {ident} on {a.env_port}")
+    return env
+
+
+def _air_values(env) -> dict[str, str]:
+    """Air T and P for this row: from the logger, or typed in if it fails."""
+    from vol_cal.envsensor import EnvSensorError
+
+    try:
+        e = env.read()
+    except EnvSensorError as err:
+        print(f"  air logger: {err}; enter the values by hand")
+        return {
+            "t_air_c": _ask_number("  air temperature, degC"),
+            "p_air_hpa": _ask_number("  barometric pressure, hPa"),
+        }
+    span = f", {e.span_s} s mean" if e.span_s else f", mean of {e.n}"
+    print(f"  air {e.t_air_c} degC, {e.p_air_hpa} hPa (logger{span})")
+    return {"t_air_c": e.t_air_c, "p_air_hpa": e.p_air_hpa}
+
+
 def _capture(a: argparse.Namespace) -> int:
     from vol_cal.balance import BalanceError, MettlerBalance, upsert_reading
 
     bal = MettlerBalance(a.port, baudrate=a.baud)
+    env_dev = None
     try:
         try:
             serial_no = bal.serial_number()
@@ -172,14 +206,22 @@ def _capture(a: argparse.Namespace) -> int:
             print(f"could not read serial number ({e})", file=sys.stderr)
             serial_no = ""
         print(f"connected to balance {serial_no or '(unknown)'} on {a.port}")
+        env_dev = _open_env(a)
         env: dict[str, str] = {}
         if a.stage == "full":
             print("Lab conditions for this session (recorded on every row):")
-            env = {
-                "t_air_c": _ask("  air temperature, degC"),
-                "p_air_hpa": _ask("  barometric pressure, hPa"),
-                "rh_pct": _ask("  relative humidity, %"),
-            }
+            if env_dev is None:
+                env = {
+                    "t_air_c": _ask("  air temperature, degC"),
+                    "p_air_hpa": _ask("  barometric pressure, hPa"),
+                }
+            else:
+                print("  air temperature and pressure: read from the logger per flask")
+            if a.rh_pct is not None:
+                print(f"  relative humidity, %: {a.rh_pct:g} (from --rh-pct)")
+                env["rh_pct"] = f"{a.rh_pct:g}"
+            else:
+                env["rh_pct"] = _ask("  relative humidity, %")
         rep_default = "1"
         while True:
             fid = _ask("\nflask_id (blank to finish)")
@@ -201,15 +243,35 @@ def _capture(a: argparse.Namespace) -> int:
             if a.operator:
                 values["operator"] = a.operator
             if a.stage == "full":
-                values |= env | {
-                    "t_water_c": t_water,
-                    "datetime_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                }
+                air = _air_values(env_dev) if env_dev is not None else {}
+                values |= (
+                    env
+                    | air
+                    | {
+                        "t_water_c": t_water,
+                        "datetime_utc": datetime.now(UTC).strftime(
+                            "%Y-%m-%dT%H:%M:%SZ"
+                        ),
+                    }
+                )
             upsert_reading(a.csv, (fid, rep), values)
             print(f"  {fid} rep {rep} {col} = {r.text} g  -> {a.csv}")
+            if env_dev is not None:
+                _show(env_dev, f"{fid} r{rep} {r.text} g")
     finally:
         bal.close()
+        if env_dev is not None:
+            env_dev.close()
     return 0
+
+
+def _show(env_dev, text: str) -> None:
+    from vol_cal.envsensor import EnvSensorError
+
+    try:
+        env_dev.show(text)
+    except EnvSensorError as e:
+        print(f"  (display not updated: {e})")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -273,6 +335,13 @@ def build_parser() -> argparse.ArgumentParser:
     k.add_argument("--baud", type=int, default=9600)
     k.add_argument("--stage", choices=["empty", "full"], required=True)
     k.add_argument("--operator")
+    k.add_argument(
+        "--env-port",
+        help="DPS310 air logger data port; reads air T and P at each full weighing",
+    )
+    k.add_argument(
+        "--rh-pct", type=float, help="lab relative humidity, %% (otherwise prompted)"
+    )
     k.set_defaults(func=_capture)
     return p
 

@@ -1,4 +1,4 @@
-"""End-to-end `vol-cal capture` against the simulated balance on a pty."""
+"""End-to-end `vol-cal capture` against the simulated balance and air logger."""
 
 import builtins
 import os
@@ -12,23 +12,38 @@ import pytest
 
 pytest.importorskip("serial")
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+import fake_env
 from fake_balance import open_port, serve
 
 from vol_cal.cli import main
 
 
-def _run(monkeypatch, csv, stage, replies, answers):
+def _run(monkeypatch, csv, stage, replies, answers, env=None, extra=()):
+    """Run capture with scripted keyboard answers; ``env`` = logger readings."""
     master, slave, port = open_port()
     threading.Thread(
         target=serve, args=(master, cycle(replies), 0.0, lambda s: None), daemon=True
     ).start()
+    argv = ["capture", str(csv), "--port", port, "--stage", stage, *extra]
+    slaves, shown = [slave], []
+    if env is not None:
+        e_master, e_slave, e_port = open_port()
+        threading.Thread(
+            target=fake_env.serve,
+            args=(e_master, cycle(env), lambda s: None, shown),
+            daemon=True,
+        ).start()
+        argv += ["--env-port", e_port]
+        slaves.append(e_slave)
     it = iter(answers)
     monkeypatch.setattr(builtins, "input", lambda prompt="": next(it))
     try:
-        assert main(["capture", str(csv), "--port", port, "--stage", stage]) == 0
+        assert main(argv) == 0
     finally:
-        os.close(slave)
+        for s in slaves:
+            os.close(s)
     assert next(it, None) is None, "not all scripted answers were used"
+    return shown
 
 
 def test_capture_round_trip(tmp_path, monkeypatch):
@@ -56,3 +71,38 @@ def test_capture_round_trip(tmp_path, monkeypatch):
     assert df["m_full_g"].to_list() == ["299.8217", "303.5390"]
     assert df["t_water_c"].to_list() == ["21.95", "22.10"]
     assert df["balance_id"].to_list() == ["B912345678"] * 2
+
+
+def test_capture_reads_air_from_logger(tmp_path, monkeypatch):
+    csv = tmp_path / "s.csv"
+    shown = _run(
+        monkeypatch,
+        csv,
+        "full",
+        ["299.8217", "303.5390"],
+        # no T/P prompts: only flask, replicate, water T, Enter
+        ["A-01", "1", "21.95", "", "A-02", "", "22.10", "", ""],
+        env=["21.83,1027.31", "21.90,1027.20"],
+        extra=["--rh-pct", "40"],
+    )
+    df = pl.read_csv(csv, infer_schema=False)
+    assert df["t_air_c"].to_list() == ["21.83", "21.90"]
+    assert df["p_air_hpa"].to_list() == ["1027.31", "1027.20"]
+    assert df["rh_pct"].to_list() == ["40", "40"]
+    assert shown == ["A-01 r1 299.8217 g", "A-02 r1 303.5390 g"]
+
+
+def test_capture_logger_error_falls_back_to_typing(tmp_path, monkeypatch):
+    csv = tmp_path / "s.csv"
+    _run(
+        monkeypatch,
+        csv,
+        "full",
+        ["299.8217"],
+        # logger says not_ready -> T and P typed by hand; RH prompted once
+        ["40", "A-01", "1", "21.95", "", "21.7", "1027.0", ""],
+        env=["E"],
+    )
+    row = pl.read_csv(csv, infer_schema=False).row(0, named=True)
+    assert (row["t_air_c"], row["p_air_hpa"], row["rh_pct"]) == ("21.7", "1027.0", "40")
+    assert row["m_full_g"] == "299.8217"

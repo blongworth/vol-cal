@@ -76,6 +76,33 @@ Validation reports problems by spreadsheet row and never silently fixes them:
    - It records the balance serial number (`I4`) and a UTC timestamp.
    - In `full` mode it also asks for the lab conditions (once per session) and the water temperature (per flask).
    - Rows are matched on flask_id and replicate, so the empty and full weighings can happen in different sessions.
+   - To try it without hardware, run `uv run python scripts/fake_balance.py` and point `--port` at the port it prints.
+
+### Air conditions from a DPS310 logger
+
+`firmware/circuitpython/` runs on an Adafruit Feather RP2040 with a DPS310 breakout and the 2.9" grayscale e-ink FeatherWing (4777). With `--env-port`, `capture --stage full` reads the air temperature and pressure from it at each full weighing and writes them on that row. You no longer type them once per session. The display shows the current values and the last row recorded.
+
+1. **Hardware.** Connect the DPS310 by STEMMA QT cable and keep it **off the board, near the balance**. The Feather and display warm the air around them.
+2. **Install.**
+   - Install CircuitPython on the Feather.
+   - Copy `boot.py` and `code.py` to the `CIRCUITPY` drive.
+   - Install the libraries on the board with `circup install adafruit_dps310 adafruit_il0373 adafruit_display_text`, running circup through uv, e.g. `uvx circup install …`.
+   - Unplug and replug the Feather. `boot.py` only takes effect after a hard reset.
+3. **Find the data port.** The board shows up as two ports, e.g. `/dev/cu.usbmodem1101` (REPL) and `/dev/cu.usbmodem1103` (data). The data port is the second one. Check it with `screen /dev/cu.usbmodem1103 115200`: typing `I` should reply `ID DPS310 vol-cal-env 1`, and `R` should reply `ENV t_air_c=… p_air_hpa=… n=30 span_s=29`.
+4. **Capture.**
+
+   ```sh
+   uv run vol-cal capture session.csv --port /dev/cu.usbserial-XXXX --stage full \
+       --env-port /dev/cu.usbmodem1103 --rh-pct 40 --operator BL
+   ```
+
+   - The values recorded are 30 s means, taken when the balance reports a stable weight.
+   - If the logger fails to answer, capture asks for T and P by hand, so the weighing isn't lost.
+   - The DPS310 has no humidity sensor, so give RH with `--rh-pct` or at the prompt. Its effect is tiny (10 % RH ≈ 0.00015 mL).
+5. **Check it against a reference.** Compare the logger with a reference thermometer and barometer, and set `T_OFFSET_C` / `P_OFFSET_HPA` at the top of `code.py`. Don't compare with a weather station's sea-level pressure: station pressure falls about 0.12 hPa per metre of height.
+6. **Uncertainties for `compute`.** Use the datasheet accuracy, `--typeb t_air_c=0.5 --typeb p_air_hpa=1`. The Type B total stays at about 0.0034 mL, because water temperature dominates it.
+
+To try it without hardware, run `uv run python scripts/fake_env.py` and pass the port it prints to `--env-port`. If your FeatherWing is a newer SSD1680 revision, set `DISPLAY_DRIVER = "ssd1680"` and add `adafruit_ssd1680` to the circup install.
 
 ## Compute
 
