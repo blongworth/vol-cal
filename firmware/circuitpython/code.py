@@ -27,7 +27,7 @@ except ImportError:  # CircuitPython 8
     FourWire = displayio.FourWire
 
 # ---- settings ---------------------------------------------------------------
-T_OFFSET_C = -0.71  # added to DPS310 temperature; set from a reference thermometer
+T_OFFSET_C = -1.27  # added to DPS310 temperature; set from a reference thermometer
 P_OFFSET_HPA = 0.0  # added to DPS310 pressure; set from a reference barometer
 SAMPLE_S = 1.0  # sensor read interval
 WINDOW = 30  # samples in the running mean (WINDOW * SAMPLE_S seconds)
