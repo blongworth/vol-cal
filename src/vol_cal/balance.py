@@ -92,6 +92,22 @@ class MettlerBalance:
         self._ser.close()
 
 
+def read_value(csv_path: str | Path, key: tuple[str, int], column: str) -> str | None:
+    """The value of ``column`` for (flask_id, replicate) == ``key``, or None."""
+    csv_path = Path(csv_path)
+    if not csv_path.exists() or csv_path.stat().st_size == 0:
+        return None
+    df = pl.read_csv(csv_path, infer_schema=False)
+    if column not in df.columns:
+        return None
+    fid, rep = key
+    hit = df.filter((pl.col("flask_id") == fid) & (pl.col("replicate") == str(rep)))
+    if hit.height == 0:
+        return None
+    v = hit[column][0]
+    return v if v not in (None, "") else None
+
+
 def upsert_reading(
     csv_path: str | Path, key: tuple[str, int], values: dict[str, object]
 ) -> pl.DataFrame:
@@ -120,5 +136,8 @@ def upsert_reading(
         pl.when(match).then(pl.lit(v, dtype=pl.String)).otherwise(pl.col(k)).alias(k)
         for k, v in vals.items()
     )
-    df.write_csv(csv_path)
+    # write to a temp file and rename, so an interrupt never leaves a half-written CSV
+    tmp = csv_path.with_name(csv_path.name + ".tmp")
+    df.write_csv(tmp)
+    tmp.replace(csv_path)
     return df

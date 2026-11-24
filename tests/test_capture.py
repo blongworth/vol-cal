@@ -106,3 +106,88 @@ def test_capture_logger_error_falls_back_to_typing(tmp_path, monkeypatch):
     row = pl.read_csv(csv, infer_schema=False).row(0, named=True)
     assert (row["t_air_c"], row["p_air_hpa"], row["rh_pct"]) == ("21.7", "1027.0", "40")
     assert row["m_full_g"] == "299.8217"
+
+
+def test_restart_current_flask(tmp_path, monkeypatch):
+    csv = tmp_path / "s.csv"
+    _run(
+        monkeypatch,
+        csv,
+        "full",
+        ["299.8217"],
+        ["21.8", "1027.3", "40",
+         "A-01", "1", "21.95", "r",  # restart at "place on pan": nothing weighed
+         "22.05", "",  # restarted A-01 rep 1: water T again, then weigh
+         ""],
+    )  # fmt: skip
+    row = pl.read_csv(csv, infer_schema=False).row(0, named=True)
+    assert (row["t_water_c"], row["m_full_g"]) == ("22.05", "299.8217")
+
+
+def test_restart_at_replicate_prompt_reenters_flask(tmp_path, monkeypatch):
+    csv = tmp_path / "s.csv"
+    _run(
+        monkeypatch,
+        csv,
+        "empty",
+        ["158.4120"],
+        ["A-0l", "r", "A-01", "x", "1", "", ""],  # typo'd ID; bad replicate refused
+    )
+    df = pl.read_csv(csv, infer_schema=False)
+    assert df["flask_id"].to_list() == ["A-01"]
+
+
+def test_redo_last_flask_replaces_reading(tmp_path, monkeypatch):
+    csv = tmp_path / "s.csv"
+    _run(
+        monkeypatch,
+        csv,
+        "empty",
+        ["158.4120", "158.4131"],
+        ["A-01", "1", "", "r", "", ""],  # weigh, then redo the last flask
+    )
+    df = pl.read_csv(csv, infer_schema=False)
+    assert df.height == 1
+    assert df["m_empty_g"][0] == "158.4131"
+
+
+def test_overwrite_needs_confirmation(tmp_path, monkeypatch):
+    csv = tmp_path / "s.csv"
+    _run(monkeypatch, csv, "empty", ["158.4120"], ["A-01", "1", "", ""])
+    # same flask/replicate again: declined, then accepted
+    _run(
+        monkeypatch,
+        csv,
+        "empty",
+        ["158.5000"],
+        ["A-01", "1", "n", "A-01", "1", "y", "", ""],
+    )
+    assert pl.read_csv(csv, infer_schema=False)["m_empty_g"][0] == "158.5000"
+
+
+@pytest.mark.parametrize(("exc", "code"), [(KeyboardInterrupt, 130), (EOFError, 0)])
+def test_interrupt_keeps_saved_readings(tmp_path, monkeypatch, capsys, exc, code):
+    csv = tmp_path / "s.csv"
+    master, slave, port = open_port()
+    threading.Thread(
+        target=serve,
+        args=(master, cycle(["158.4120"]), 0.0, lambda s: None),
+        daemon=True,
+    ).start()
+    answers = iter(["A-01", "1", "", "A-02", "1"])
+
+    def fake_input(prompt=""):
+        try:
+            return next(answers)
+        except StopIteration:
+            raise exc from None  # Ctrl-C / Ctrl-D at the "place on pan" prompt
+
+    monkeypatch.setattr(builtins, "input", fake_input)
+    try:
+        assert main(["capture", str(csv), "--port", port, "--stage", "empty"]) == code
+    finally:
+        os.close(slave)
+    assert "1 reading(s) saved" in capsys.readouterr().out
+    df = pl.read_csv(csv, infer_schema=False)
+    assert df["flask_id"].to_list() == ["A-01"]
+    assert not (tmp_path / "s.csv.tmp").exists()

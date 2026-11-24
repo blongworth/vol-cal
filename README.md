@@ -76,6 +76,9 @@ Validation reports problems by spreadsheet row and never silently fixes them:
    - It records the balance serial number (`I4`) and a UTC timestamp.
    - In `full` mode it also asks for the lab conditions (once per session) and the water temperature (per flask).
    - Rows are matched on flask_id and replicate, so the empty and full weighings can happen in different sessions.
+   - Type `r` at any prompt to restart the current flask: nothing is recorded, and it starts again from the water temperature (full) or the weighing (empty). Use this if a stopper wasn't seated, a bubble shows, or the doors were open. Typing `r` at the flask_id prompt re-measures the last flask recorded and replaces its values.
+   - If a flask and replicate already has a reading in the CSV, capture asks before replacing it.
+   - Ctrl-C (or Ctrl-D) stops capture at any point. Readings already saved stay in the CSV, and the flask in progress is not recorded. Each save writes the whole CSV to a temporary file and then renames it, so an interrupt can't leave a half-written file.
    - To try it without hardware, run `uv run python scripts/fake_balance.py` and point `--port` at the port it prints.
 
 ### Air conditions from a DPS310 logger

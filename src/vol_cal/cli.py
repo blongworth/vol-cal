@@ -149,10 +149,28 @@ def _ask(prompt: str, default: str | None = None) -> str:
     return v or (default or "")
 
 
+RESTART = "r"  # typed at a capture prompt: start the current flask again
+
+
+class _Restart(Exception):
+    """The operator typed RESTART: discard this flask's entries and start over."""
+
+
+def _ask_step(prompt: str, default: str | None = None) -> str:
+    """Like _ask, but typing RESTART restarts the current flask."""
+    v = _ask(prompt, default)
+    if v.lower() == RESTART:
+        raise _Restart
+    return v
+
+
 def _ask_number(prompt: str) -> str:
-    """Ask until a number is typed; no default, so every value is entered fresh."""
+    """Ask until a number is typed; no default, so every value is entered fresh.
+
+    Typing RESTART restarts the current flask.
+    """
     while True:
-        v = _ask(prompt)
+        v = _ask_step(prompt)
         try:
             float(v)
         except ValueError:
@@ -199,6 +217,7 @@ def _capture(a: argparse.Namespace) -> int:
 
     bal = MettlerBalance(a.port, baudrate=a.baud)
     env_dev = None
+    saved = 0  # readings written this run
     try:
         try:
             serial_no = bal.serial_number()
@@ -222,47 +241,116 @@ def _capture(a: argparse.Namespace) -> int:
                 env["rh_pct"] = f"{a.rh_pct:g}"
             else:
                 env["rh_pct"] = _ask("  relative humidity, %")
+        print(
+            f"\nType {RESTART!r} at any prompt to restart the current flask "
+            f"(nothing is recorded); {RESTART!r} at the flask_id prompt re-measures "
+            "the last flask recorded."
+        )
+        col = "m_empty_g" if a.stage == "empty" else "m_full_g"
         rep_default = "1"
+        last: tuple[str, int] | None = None  # last flask recorded this run
+        retry: tuple[str, int] | None = None  # flask to start again after a restart
         while True:
-            fid = _ask("\nflask_id (blank to finish)")
-            if not fid:
-                break
-            rep = int(_ask("replicate", rep_default))
-            rep_default = str(rep)
-            t_water = None
-            if a.stage == "full":
-                t_water = _ask_number("water temperature at stoppering, degC")
-            input(f"place {fid} ({a.stage}) on the pan, close doors, press Enter...")
+            if retry is not None:
+                fid, rep = retry
+                retry = None
+                print(f"\nrestarting {fid} rep {rep} (nothing recorded)")
+            else:
+                fid = _ask(f"\nflask_id (blank to finish, {RESTART} = redo last)")
+                if not fid:
+                    break
+                if fid.lower() == RESTART:
+                    if last is None:
+                        print("  nothing recorded yet in this run")
+                        continue
+                    fid, rep = last
+                    print(
+                        f"re-measuring {fid} rep {rep}; the new values replace the old"
+                    )
+                else:
+                    rep = _ask_replicate(rep_default)
+                    if rep is None:  # RESTART at the replicate prompt: re-enter flask
+                        continue
+                    rep_default = str(rep)
+                    if not _confirm_overwrite(a.csv, (fid, rep), col):
+                        continue
             try:
-                r = bal.weigh_stable()
-            except BalanceError as e:
-                print(f"  NOT recorded: {e}")
+                values = _measure(a, bal, env, env_dev, fid, rep, col, serial_no)
+            except _Restart:
+                retry = (fid, rep)
                 continue
-            col = "m_empty_g" if a.stage == "empty" else "m_full_g"
-            values = {col: r.text, "balance_id": serial_no or None}
-            if a.operator:
-                values["operator"] = a.operator
-            if a.stage == "full":
-                air = _air_values(env_dev) if env_dev is not None else {}
-                values |= (
-                    env
-                    | air
-                    | {
-                        "t_water_c": t_water,
-                        "datetime_utc": datetime.now(UTC).strftime(
-                            "%Y-%m-%dT%H:%M:%SZ"
-                        ),
-                    }
-                )
+            if values is None:  # unstable/overload: not recorded
+                continue
             upsert_reading(a.csv, (fid, rep), values)
-            print(f"  {fid} rep {rep} {col} = {r.text} g  -> {a.csv}")
+            saved += 1
+            last = (fid, rep)
+            print(f"  {fid} rep {rep} {col} = {values[col]} g  -> {a.csv}")
             if env_dev is not None:
-                _show(env_dev, f"{fid} r{rep} {r.text} g")
+                _show(env_dev, f"{fid} r{rep} {values[col]} g")
+    except (KeyboardInterrupt, EOFError) as e:
+        how = "interrupted" if isinstance(e, KeyboardInterrupt) else "end of input"
+        print(
+            f"\n{how}: {saved} reading(s) saved to {a.csv} this run; "
+            "the flask in progress (if any) was not recorded."
+        )
+        return 130 if isinstance(e, KeyboardInterrupt) else 0
     finally:
         bal.close()
         if env_dev is not None:
             env_dev.close()
     return 0
+
+
+def _ask_replicate(default: str) -> int | None:
+    """Replicate number, or None if RESTART was typed."""
+    while True:
+        v = _ask("replicate", default)
+        if v.lower() == RESTART:
+            return None
+        try:
+            return int(v)
+        except ValueError:
+            print(f"  {v!r} is not a whole number")
+
+
+def _confirm_overwrite(csv: str, key: tuple[str, int], col: str) -> bool:
+    """If this flask/replicate already has a reading, ask before replacing it."""
+    from vol_cal.balance import read_value
+
+    old = read_value(csv, key, col)
+    if old is None:
+        return True
+    ans = _ask(f"  {key[0]} rep {key[1]} already has {col} = {old}; replace? [y/N]")
+    return ans.lower() in {"y", "yes"}
+
+
+def _measure(a, bal, env, env_dev, fid, rep, col, serial_no) -> dict | None:
+    """Prompts and weighing for one flask. Raises _Restart; None if not recorded."""
+    from vol_cal.balance import BalanceError
+
+    t_water = None
+    if a.stage == "full":
+        t_water = _ask_number("water temperature at stoppering, degC")
+    _ask_step(f"place {fid} ({a.stage}) on the pan, close doors, press Enter")
+    try:
+        r = bal.weigh_stable()
+    except BalanceError as e:
+        print(f"  NOT recorded: {e}")
+        return None
+    values = {col: r.text, "balance_id": serial_no or None}
+    if a.operator:
+        values["operator"] = a.operator
+    if a.stage == "full":
+        air = _air_values(env_dev) if env_dev is not None else {}
+        values |= (
+            env
+            | air
+            | {
+                "t_water_c": t_water,
+                "datetime_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+        )
+    return values
 
 
 def _show(env_dev, text: str) -> None:
@@ -348,7 +436,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     a = build_parser().parse_args(argv)
-    return a.func(a)
+    try:
+        return a.func(a)
+    except KeyboardInterrupt:
+        print("\ninterrupted", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":
