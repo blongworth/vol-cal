@@ -1005,5 +1005,296 @@ def _(flasks, mo):
     return
 
 
+@app.cell
+def _(mo, pl, raw):
+    # `-- --drop "A-01@2026-11-21,A-02@2026-11-21"` preselects groups to drop
+    _groups = (
+        raw.select(
+            pl.format(
+                "{}@{}",
+                "flask_id",
+                pl.coalesce(
+                    pl.col("session"), pl.col("datetime_utc").dt.strftime("%Y-%m-%d")
+                ),
+            )
+        )
+        .to_series()
+        .unique()
+        .sort()
+        .to_list()
+        if raw is not None
+        else []
+    )
+    _cli = [g.strip() for g in (mo.cli_args().get("drop") or "").split(",") if g]
+    _unknown = [g for g in _cli if g not in _groups]
+    drop_groups = mo.ui.multiselect(
+        _groups,
+        value=[g for g in _cli if g in _groups],
+        label="drop flask@session",
+        full_width=True,
+    )
+    mo.vstack(
+        [
+            mo.md(
+                "## 11. Subset analysis\n\n"
+                "Drop the fills of chosen flasks in chosen sessions (e.g. a day "
+                "with a suspected fault for only some flasks) and recompute with "
+                "the settings from section 6. The table compares each flask with "
+                "the full analysis above. Dropping data is a diagnostic, not a "
+                "fix: keep the full result unless there is a documented cause."
+            ),
+            mo.callout(
+                f"--drop groups not in the data: {', '.join(_unknown)}", kind="warn"
+            )
+            if _unknown
+            else mo.md(""),
+            drop_groups,
+        ]
+    )
+    return (drop_groups,)
+
+
+@app.cell
+def _(analyze_sessions, calibrate, cfg, drop_groups, flasks, mo, pl, raw, sa):
+    if raw is None or not drop_groups.value:
+        _out = mo.md("_Select flask@session groups above to run the subset._")
+    else:
+        _key = pl.format(
+            "{}@{}",
+            "flask_id",
+            pl.coalesce(
+                pl.col("session"), pl.col("datetime_utc").dt.strftime("%Y-%m-%d")
+            ),
+        )
+        _sub = raw.filter(~_key.is_in(drop_groups.value))
+        _rep_s, _fl_s = calibrate(_sub, cfg)
+        _sa_s = analyze_sessions(_rep_s, cfg)
+        _cmp = (
+            flasks.select(
+                "flask_id",
+                pl.col("n").alias("n_all"),
+                pl.col("v20_mean_ml").alias("v20_all"),
+                pl.col("sd_ml").alias("sd_all"),
+                pl.col("U_expanded_ml").alias("U_all"),
+            )
+            .join(
+                _fl_s.select(
+                    "flask_id",
+                    pl.col("n").alias("n_sub"),
+                    pl.col("v20_mean_ml").alias("v20_sub"),
+                    pl.col("sd_ml").alias("sd_sub"),
+                    pl.col("U_expanded_ml").alias("U_sub"),
+                    pl.col("qc_flags").alias("qc_flags_sub"),
+                ),
+                on="flask_id",
+                how="left",
+            )
+            .with_columns((pl.col("v20_sub") - pl.col("v20_all")).alias("delta_ml"))
+            .select(
+                "flask_id",
+                "n_all",
+                "n_sub",
+                *[
+                    pl.col(c).round(4)
+                    for c in ("v20_all", "v20_sub", "delta_ml", "sd_all", "sd_sub")
+                ],
+                pl.col("U_all").round(4),
+                pl.col("U_sub").round(4),
+                "qc_flags_sub",
+            )
+            .sort("flask_id")
+        )
+
+        def _sess(s):
+            if s is None:
+                return "–", "–", "not estimable"
+            return (
+                f"{s.s_repeat_ml:.4f} mL ({s.dof_repeat} dof)",
+                f"{s.s_session_ml:.4f} mL",
+                ", ".join(s.dropped_sessions) or "none",
+            )
+
+        _a, _b = _sess(sa), _sess(_sa_s)
+        _changed = _cmp.filter(pl.col("n_sub") < pl.col("n_all"))
+        _out = mo.vstack(
+            [
+                mo.md(
+                    f"""
+    Dropped **{raw.height - _sub.height}** of {raw.height} rows
+    ({len(drop_groups.value)} flask@session groups).
+
+    | | all data | subset |
+    |---|---|---|
+    | pooled repeatability $s_p$ | {flasks["pooled_sd_ml"][0]:.4f} mL | {_fl_s["pooled_sd_ml"][0]:.4f} mL |
+    | within-session $s_r$ | {_a[0]} | {_b[0]} |
+    | between-session $s_s$ | {_a[1]} | {_b[1]} |
+    | sessions left out (not linked) | {_a[2]} | {_b[2]} |
+    | median U (k=2) | {flasks["U_expanded_ml"].median():.4f} mL | {_fl_s["U_expanded_ml"].median():.4f} mL |
+    | flasks passing QC | {flasks["qc_pass"].sum()} of {flasks.height} | {_fl_s["qc_pass"].sum()} of {_fl_s.height} |
+    | mean shift of affected flasks | | {_changed["delta_ml"].mean():+.4f} mL |
+    """
+                ),
+                _cmp,
+                _sa_s.effects.select(
+                    "session",
+                    "n_flasks",
+                    pl.col("offset_ml").round(4),
+                    pl.col("se_ml").round(4),
+                    pl.col("z").round(1),
+                    "status",
+                )
+                if _sa_s is not None
+                else mo.callout(
+                    "Session analysis is not possible on the subset: no two "
+                    "sessions share a flask, so session offsets and $s_s$ cannot "
+                    "be separated from flask volumes.",
+                    kind="warn",
+                ),
+            ]
+        )
+    _out
+    return
+
+
+@app.cell
+def _(mo):
+    ts_err = mo.ui.slider(0.0, 5.0, step=0.1, value=0.5, label="sample T error, °C")
+    ts_pickle = mo.ui.number(
+        -2.0, 32.0, step=1.0, value=10.0, label="t_s at pickling, °C"
+    )
+    ts_sal = mo.ui.number(0.0, 40.0, step=0.5, value=35.0, label="salinity")
+    ts_o2 = mo.ui.number(1.0, 15.0, step=0.5, value=8.0, label="O₂, mg/L")
+    mo.vstack(
+        [
+            mo.md(
+                "## 12. Sample temperature error → O₂ error\n\n"
+                "The sample temperature $t_s$ recorded at pickling enters the O₂ "
+                "result twice (section 5): through the glass expansion of the flask, "
+                "and, when the result is converted to per-kg units, through the "
+                "seawater density $\\rho_{sw}(t_s, S)$."
+            ),
+            mo.hstack([ts_err, ts_pickle, ts_sal, ts_o2], justify="start"),
+        ]
+    )
+    return ts_err, ts_o2, ts_pickle, ts_sal
+
+
+@app.cell
+def _(
+    ALPHA_BOROSILICATE,
+    BLUE,
+    GRAY,
+    LAYOUT,
+    ORANGE,
+    RED,
+    go,
+    mo,
+    np,
+    ts_err,
+    ts_o2,
+    ts_pickle,
+    ts_sal,
+    v_nom,
+    volume_at,
+    water_density,
+):
+    def _rho_sw(t, s):
+        # UNESCO EOS-80 at 1 atm (Millero & Poisson 1981), kg m-3
+        rw = (
+            999.842594
+            + 6.793952e-2 * t
+            - 9.095290e-3 * t**2
+            + 1.001685e-4 * t**3
+            - 1.120083e-6 * t**4
+            + 6.536332e-9 * t**5
+        )
+        a = 8.24493e-1 - 4.0899e-3 * t + 7.6438e-5 * t**2 - 8.2467e-7 * t**3
+        a = a + 5.3875e-9 * t**4
+        b = -5.72466e-3 + 1.0227e-4 * t - 1.6546e-6 * t**2
+        return rw + a * s + b * s**1.5 + 4.8314e-4 * s**2
+
+    _t, _s, _v20 = ts_pickle.value, ts_sal.value, v_nom
+    _vs = float(volume_at(_v20, _t)) - 2.0  # sample volume, mL
+    # relative O2 error per degC of error in the recorded t_s (+ = O2 too high)
+    _per_l = -ALPHA_BOROSILICATE * _v20 / _vs
+    _drho = (_rho_sw(_t + 0.01, _s) - _rho_sw(_t - 0.01, _s)) / 0.02
+    _per_kg = _per_l - _drho / _rho_sw(_t, _s)
+    # for contrast: the same error in the water temperature during calibration
+    _dw = float((water_density(20.01) - water_density(19.99)) / 0.02)
+    _cal = -_dw / float(water_density(20.0))
+
+    _dt = ts_err.value
+    _rows = [
+        ("mg/L, mL/L, µmol/L (glass expansion only)", _per_l),
+        (f"µmol/kg (adds ρ_sw at {_t:.0f} °C, S {_s:.1f})", _per_kg),
+        ("for contrast: water T error during flask calibration", _cal),
+    ]
+    _table = "\n    ".join(
+        f"| {name} | {100 * k:+.4f} % | {100 * k * _dt:+.4f} % | "
+        f"{ts_o2.value * k * _dt:+.5f} mg/L |"
+        for name, k in _rows
+    )
+
+    _x = np.linspace(0, 5, 51)
+    _fig = go.Figure()
+    for (name, k), color in zip(_rows, [BLUE, ORANGE, GRAY], strict=True):
+        _fig.add_scatter(
+            x=_x,
+            y=100 * abs(k) * _x,
+            mode="lines",
+            name=name,
+            line={
+                "color": color,
+                "width": 2.5,
+                "dash": "dot" if color == GRAY else None,
+            },
+        )
+    _fig.add_hline(
+        y=0.1,
+        line={"color": RED, "dash": "dash"},
+        annotation_text="GO-SHIP 0.1 %",
+        annotation_position="top left",
+    )
+    _fig.update_layout(
+        **LAYOUT,
+        title="|O₂ error| vs error in the recorded temperature",
+        xaxis_title="temperature error (°C)",
+        yaxis_title="|relative O₂ error| (%)",
+        legend={"orientation": "h", "y": -0.25},
+    )
+
+    mo.vstack(
+        [
+            mo.md(
+                f"""
+    A {_v20:.0f} mL flask pickled at {_t:.0f} °C, {ts_o2.value:.1f} mg/L O₂, with the
+    recorded $t_s$ **{_dt:.1f} °C too high**:
+
+    | reported as | per °C | for {_dt:.1f} °C | at {ts_o2.value:.1f} mg/L |
+    |---|---|---|---|
+    {_table}
+
+    * **Per volume (mg/L) the sample temperature barely matters.** Only the glass
+      expansion depends on it, about {100 * abs(_per_l):.4f} % per °C, so even a
+      2 °C mistake is ~{100 * abs(_per_l) * 2:.3f} %, far inside the 0.1 % target.
+    * **Per kg it matters ~{abs(_per_kg / _per_l):.0f}× more**, because the seawater
+      density changes {100 * abs(_per_kg - _per_l):.3f} % per °C at {_t:.0f} °C
+      (less in cold water, more in warm). It still takes about
+      {0.1 / (100 * abs(_per_kg)):.1f} °C of error to use the whole 0.1 % budget,
+      so a thermometer good to ~0.5 °C keeps this term under
+      {100 * abs(_per_kg) * 0.5:.3f} %.
+    * The mg/L value is the concentration at the pickling temperature. Converting
+      it to in-situ or per-kg concentration brings back the density term.
+    * Compare the gray line: the **water temperature at calibration** enters V₂₀
+      through the density of pure water, {100 * abs(_cal):.3f} % per °C, which is
+      why it dominates the flask Type B budget.
+    """
+            ),
+            _fig,
+        ]
+    )
+    return
+
+
 if __name__ == "__main__":
     app.run()

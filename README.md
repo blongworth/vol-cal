@@ -80,6 +80,7 @@ Validation reports problems by spreadsheet row and never silently fixes them:
    - If a flask and replicate already has a reading in the CSV, capture asks before replacing it.
    - Ctrl-C (or Ctrl-D) stops capture at any point. Readings already saved stay in the CSV, and the flask in progress is not recorded. Each save writes the whole CSV to a temporary file and then renames it, so an interrupt can't leave a half-written file.
    - To try it without hardware, run `uv run python scripts/fake_balance.py` and point `--port` at the port it prints.
+   - To watch the CSV fill in from a second terminal, run `scripts/watch_csv.sh session.csv [ROWS] [SECONDS]`. It shows the last rows as a table and needs csvkit.
 
 ### Air conditions from a DPS310 logger
 
