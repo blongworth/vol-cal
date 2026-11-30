@@ -191,3 +191,74 @@ def test_interrupt_keeps_saved_readings(tmp_path, monkeypatch, capsys, exc, code
     df = pl.read_csv(csv, infer_schema=False)
     assert df["flask_id"].to_list() == ["A-01"]
     assert not (tmp_path / "s.csv.tmp").exists()
+
+
+class _FakeTag:
+    """Stands in for vol_cal.ruuvi.RuuviTag (no Bluetooth needed)."""
+
+    provides_rh = True
+
+    def __init__(self, readings):
+        self._readings = iter(readings)
+        self.closed = False
+
+    def ident(self):
+        return "RuuviTag CB:B8:33:4C:88:4F (format 5)"
+
+    def read(self):
+        from vol_cal.envsensor import EnvReading, EnvSensorError
+
+        r = next(self._readings)
+        if r == "E":
+            raise EnvSensorError("only 0 reading(s)")
+        t, p, rh = r.split(",")
+        return EnvReading(t, p, 30, 30, rh)
+
+    def close(self):
+        self.closed = True
+
+
+def _fake_ruuvi(monkeypatch, readings):
+    import vol_cal.ruuvi
+
+    tags = []
+
+    def make(mac, window_s=30.0):
+        tags.append(_FakeTag(readings))
+        tags[-1].mac = mac
+        return tags[-1]
+
+    monkeypatch.setattr(vol_cal.ruuvi, "RuuviTag", make)
+    return tags
+
+
+def test_capture_reads_air_and_rh_from_ruuvi(tmp_path, monkeypatch):
+    csv = tmp_path / "s.csv"
+    tags = _fake_ruuvi(monkeypatch, ["21.83,1027.31,41.2", "E"])
+    _run(
+        monkeypatch,
+        csv,
+        "full",
+        ["299.8217", "303.5390"],
+        # no T/P/RH session prompts; second flask: tag has no data -> typed
+        ["A-01", "1", "21.95", "",
+         "A-02", "", "22.10", "", "21.9", "1027.2", "43", ""],
+        extra=["--ruuvi", "CB:B8:33:4C:88:4F"],
+    )  # fmt: skip
+    df = pl.read_csv(csv, infer_schema=False)
+    assert df["t_air_c"].to_list() == ["21.83", "21.9"]
+    assert df["p_air_hpa"].to_list() == ["1027.31", "1027.2"]
+    assert df["rh_pct"].to_list() == ["41.2", "43"]
+    assert tags[0].closed
+
+
+def test_ruuvi_and_env_port_are_exclusive():
+    with pytest.raises(SystemExit):
+        main(["capture", "x.csv", "--port", "p", "--stage", "full",
+              "--env-port", "q", "--ruuvi", "CB:B8:33:4C:88:4F"])  # fmt: skip
+
+
+def test_ruuvi_rejects_rh_pct(tmp_path):
+    argv = ["capture", str(tmp_path / "x.csv"), "--port", "p", "--stage", "full",
+            "--ruuvi", "CB:B8:33:4C:88:4F", "--rh-pct", "40"]  # fmt: skip
+    assert main(argv) == 2

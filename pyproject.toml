@@ -24,6 +24,9 @@ vol-cal = "vol_cal.cli:main"
 balance = [
     "pyserial>=3.5",
 ]
+ruuvi = [
+    "bleak>=3.1.0",
+]
 
 [build-system]
 requires = ["uv_build>=0.13.8,<0.14.0"]

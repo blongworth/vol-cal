@@ -31,6 +31,7 @@ class EnvReading:
     p_air_hpa: str  # verbatim text from the device, hPa
     n: int  # samples in the mean
     span_s: int | None = None  # averaging window, s
+    rh_pct: str | None = None  # %RH, from sources that measure it (RuuviTag)
 
 
 def parse_env(line: str) -> EnvReading:

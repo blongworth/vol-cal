@@ -1,4 +1,4 @@
-"""Command-line interface: ``vol-cal template|compute|capture``."""
+"""Command-line interface: ``vol-cal template|compute|capture|ruuvi``."""
 
 import argparse
 import sys
@@ -180,41 +180,60 @@ def _ask_number(prompt: str) -> str:
 
 
 def _open_env(a: argparse.Namespace):
-    """Open the DPS310 logger if --env-port was given for a full-stage capture."""
-    if not a.env_port or a.stage != "full":
+    """Open the air sensor (DPS310 logger or RuuviTag) for a full-stage capture."""
+    if a.stage != "full" or not (a.env_port or a.ruuvi):
         return None
     from vol_cal.envsensor import EnvSensor, EnvSensorError
 
-    env = EnvSensor(a.env_port)
+    if a.ruuvi:
+        from vol_cal.ruuvi import RuuviTag
+
+        env, where = RuuviTag(a.ruuvi, window_s=a.ruuvi_window), "Bluetooth"
+        print(f"listening for RuuviTag {env.mac} ...")
+    else:
+        env, where = EnvSensor(a.env_port), a.env_port
     try:
         ident = env.ident()
     except EnvSensorError as e:
         env.close()
-        raise SystemExit(f"air logger on {a.env_port} did not answer: {e}") from e
-    print(f"connected to air logger {ident} on {a.env_port}")
+        raise SystemExit(f"air sensor on {where} did not answer: {e}") from e
+    print(f"connected to air sensor {ident} on {where}")
     return env
 
 
 def _air_values(env) -> dict[str, str]:
-    """Air T and P for this row: from the logger, or typed in if it fails."""
+    """Air T, P (and RH) for this row: from the sensor, or typed if it fails."""
     from vol_cal.envsensor import EnvSensorError
 
+    has_rh = getattr(env, "provides_rh", False)
     try:
         e = env.read()
     except EnvSensorError as err:
-        print(f"  air logger: {err}; enter the values by hand")
-        return {
+        print(f"  air sensor: {err}; enter the values by hand")
+        values = {
             "t_air_c": _ask_number("  air temperature, degC"),
             "p_air_hpa": _ask_number("  barometric pressure, hPa"),
         }
+        if has_rh:
+            values["rh_pct"] = _ask_number("  relative humidity, %")
+        return values
     span = f", {e.span_s} s mean" if e.span_s else f", mean of {e.n}"
-    print(f"  air {e.t_air_c} degC, {e.p_air_hpa} hPa (logger{span})")
-    return {"t_air_c": e.t_air_c, "p_air_hpa": e.p_air_hpa}
+    rh = f", {e.rh_pct} %RH" if e.rh_pct is not None else ""
+    print(f"  air {e.t_air_c} degC, {e.p_air_hpa} hPa{rh} (sensor{span})")
+    values = {"t_air_c": e.t_air_c, "p_air_hpa": e.p_air_hpa}
+    if e.rh_pct is not None:
+        values["rh_pct"] = e.rh_pct
+    return values
 
 
 def _capture(a: argparse.Namespace) -> int:
     from vol_cal.balance import BalanceError, MettlerBalance, upsert_reading
 
+    if a.ruuvi and a.rh_pct is not None:
+        print(
+            "--rh-pct can't be used with --ruuvi (the tag measures RH)", file=sys.stderr
+        )
+        return 2
     bal = MettlerBalance(a.port, baudrate=a.baud)
     env_dev = None
     saved = 0  # readings written this run
@@ -235,8 +254,10 @@ def _capture(a: argparse.Namespace) -> int:
                     "p_air_hpa": _ask("  barometric pressure, hPa"),
                 }
             else:
-                print("  air temperature and pressure: read from the logger per flask")
-            if a.rh_pct is not None:
+                print("  air temperature and pressure: read from the sensor per flask")
+            if getattr(env_dev, "provides_rh", False):
+                print("  relative humidity: read from the sensor per flask")
+            elif a.rh_pct is not None:
                 print(f"  relative humidity, %: {a.rh_pct:g} (from --rh-pct)")
                 env["rh_pct"] = f"{a.rh_pct:g}"
             else:
@@ -356,10 +377,53 @@ def _measure(a, bal, env, env_dev, fid, rep, col, serial_no) -> dict | None:
 def _show(env_dev, text: str) -> None:
     from vol_cal.envsensor import EnvSensorError
 
+    if not hasattr(env_dev, "show"):  # e.g. RuuviTag: no display
+        return
     try:
         env_dev.show(text)
     except EnvSensorError as e:
         print(f"  (display not updated: {e})")
+
+
+def _ruuvi(a: argparse.Namespace) -> int:
+    import time
+
+    from vol_cal.envsensor import EnvSensorError
+    from vol_cal.ruuvi import RuuviTag, scan
+
+    if not a.mac:
+        print(f"listening for RuuviTags (format 5) for {a.seconds:g} s ...")
+        found = scan(a.seconds)
+        if not found:
+            print("none heard (in range? Bluetooth allowed for this terminal app?)")
+            return 1
+        for mac, (rssi, s) in sorted(found.items()):
+            print(
+                f"{mac}  {rssi:4d} dBm  {s.t_air_c:.3f} degC  {s.rh_pct:.2f} %RH  "
+                f"{s.p_air_hpa:.2f} hPa  battery {s.battery_mv} mV"
+            )
+        return 0
+    tag = RuuviTag(a.mac, window_s=a.window, min_samples=1)
+    try:
+        print(f"connected to {tag.ident(a.seconds)}; Ctrl-C to stop")
+        while True:
+            time.sleep(a.interval)
+            try:
+                e = tag.read()
+            except EnvSensorError as err:
+                print(f"  {err}")
+                continue
+            s = tag.latest()
+            print(
+                f"mean {e.t_air_c} degC  {e.rh_pct} %RH  {e.p_air_hpa} hPa "
+                f"(n={e.n}, {e.span_s} s)   latest seq {s.seq}, "
+                f"battery {s.battery_mv} mV"
+            )
+    except EnvSensorError as err:
+        print(err, file=sys.stderr)
+        return 1
+    finally:
+        tag.close()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -423,14 +487,38 @@ def build_parser() -> argparse.ArgumentParser:
     k.add_argument("--baud", type=int, default=9600)
     k.add_argument("--stage", choices=["empty", "full"], required=True)
     k.add_argument("--operator")
-    k.add_argument(
+    air = k.add_mutually_exclusive_group()
+    air.add_argument(
         "--env-port",
         help="DPS310 air logger data port; reads air T and P at each full weighing",
+    )
+    air.add_argument(
+        "--ruuvi",
+        metavar="MAC",
+        help="RuuviTag MAC; reads air T, P and RH over Bluetooth at each full weighing",
+    )
+    k.add_argument(
+        "--ruuvi-window",
+        type=float,
+        default=30.0,
+        metavar="S",
+        help="RuuviTag averaging window, s (default 30)",
     )
     k.add_argument(
         "--rh-pct", type=float, help="lab relative humidity, %% (otherwise prompted)"
     )
     k.set_defaults(func=_capture)
+
+    r = sub.add_parser(
+        "ruuvi", help="list RuuviTags nearby, or show one tag's readings"
+    )
+    r.add_argument("--mac", help="show this tag's readings (default: list tags)")
+    r.add_argument("--seconds", type=float, default=10.0, help="scan time, s")
+    r.add_argument(
+        "--interval", type=float, default=5.0, help="with --mac: print every S s"
+    )
+    r.add_argument("--window", type=float, default=30.0, help="with --mac: mean, s")
+    r.set_defaults(func=_ruuvi)
     return p
 
 
