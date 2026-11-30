@@ -3,6 +3,8 @@ name = "vol-cal"
 version = "0.1.0"
 description = "Gravimetric calibration of Winkler oxygen flasks (NIST SOP 14)"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "Brett Longworth", email = "blongworth@whoi.edu" }
 ]
