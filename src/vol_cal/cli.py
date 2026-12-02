@@ -186,21 +186,22 @@ def _open_env(a: argparse.Namespace):
     from vol_cal.envsensor import EnvSensor, EnvSensorError
 
     if a.ruuvi:
-        from vol_cal.ruuvi import RuuviTag, find_tag
+        from vol_cal.ruuvi import RuuviTag
 
-        if a.ruuvi == "auto":
+        auto = a.ruuvi == "auto"
+        try:
+            env = RuuviTag(None if auto else a.ruuvi, window_s=a.ruuvi_window)
+        except ValueError as e:  # e.g. a typo in the MAC
+            raise SystemExit(f"--ruuvi: {e}") from e
+        where = "Bluetooth"
+        if auto:
             print("looking for a RuuviTag (20 s) ...")
             try:
-                a.ruuvi = find_tag()
+                env.autodetect()
             except EnvSensorError as e:
+                env.close()
                 raise SystemExit(f"RuuviTag autodetect failed: {e}") from e
-            print(f"found RuuviTag {a.ruuvi}")
-        try:
-            env, where = RuuviTag(a.ruuvi, window_s=a.ruuvi_window), "Bluetooth"
-        except ValueError as e:  # e.g. the CSV path taken as the MAC
-            raise SystemExit(
-                f"--ruuvi: {e} (put the CSV before --ruuvi, or give the MAC)"
-            ) from e
+            print(f"found RuuviTag {env.mac}")
         print(f"listening for RuuviTag {env.mac} ...")
     else:
         env, where = EnvSensor(a.env_port), a.env_port

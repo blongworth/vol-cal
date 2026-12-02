@@ -123,13 +123,15 @@ class RuuviTag:
 
     def __init__(
         self,
-        mac: str,
+        mac: str | None,
         window_s: float = 90.0,
         min_samples: int = 2,
         clock=time.monotonic,
         start: bool = True,
     ):
-        self.mac = normalize_mac(mac)
+        # None until autodetect() picks the one tag in range
+        self.mac = normalize_mac(mac) if mac else None
+        self._seen: dict[str, int] = {}  # MAC -> RSSI of every tag heard
         self.window_s = window_s
         self.min_samples = min_samples
         self._clock = clock
@@ -162,10 +164,24 @@ class RuuviTag:
         if payload is None:
             return
         try:
-            self.add(decode_df5(payload))
+            s = decode_df5(payload)
         except EnvSensorError as e:
             if payload[18:24].hex(":").upper() == self.mac:
                 self._last_bad = str(e)
+            return
+        self._seen[s.mac] = adv.rssi
+        self.add(s)
+
+    def autodetect(self, seconds: float = 20.0) -> str:
+        """Listen for ``seconds`` and adopt the one tag heard; returns its MAC.
+
+        Uses this tag's own scanner: a second, short-lived scanner in the same
+        process stopped this one receiving a few minutes later on macOS.
+        """
+        time.sleep(seconds)
+        self._raise_thread_error()
+        self.mac = pick_tag(dict(self._seen), seconds)
+        return self.mac
 
     def _run(self) -> None:
         # errors are kept and raised by ident()/read() in the caller's thread
@@ -261,22 +277,21 @@ def scan(seconds: float = 10.0) -> dict[str, tuple[int, RuuviSample]]:
     return found
 
 
-def find_tag(seconds: float = 20.0) -> str:
-    """MAC of the one RuuviTag heard in ``seconds``.
+def pick_tag(seen: dict[str, int], seconds: float) -> str:
+    """The one MAC in ``seen`` ({MAC: RSSI}), heard while listening ``seconds``.
 
-    Raises EnvSensorError if none is heard, or if more than one is (then the
+    Raises EnvSensorError if none was heard, or if more than one was (then the
     MAC has to be given, so the wrong tag isn't used).
     """
-    found = scan(seconds)
-    if not found:
+    if not seen:
         raise EnvSensorError(
             f"no RuuviTag heard in {seconds:g} s "
             "(in range? broadcasting format 5? Bluetooth allowed for this app?)"
         )
-    if len(found) > 1:
+    if len(seen) > 1:
         tags = ", ".join(
             f"{mac} ({rssi} dBm)"
-            for mac, (rssi, _) in sorted(found.items(), key=lambda kv: -kv[1][0])
+            for mac, rssi in sorted(seen.items(), key=lambda kv: -kv[1])
         )
-        raise EnvSensorError(f"{len(found)} RuuviTags heard: {tags}; give --ruuvi MAC")
-    return next(iter(found))
+        raise EnvSensorError(f"{len(seen)} RuuviTags heard: {tags}; give --ruuvi MAC")
+    return next(iter(seen))

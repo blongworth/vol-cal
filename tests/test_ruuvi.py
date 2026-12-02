@@ -83,18 +83,23 @@ def test_ident_times_out_without_data():
         RuuviTag(MAC, start=False).ident(timeout_s=0.01)
 
 
-def test_find_tag_one_none_many(monkeypatch):
-    import vol_cal.ruuvi as r
+def test_pick_tag_one_none_many():
+    from vol_cal.ruuvi import pick_tag
 
-    s = decode_df5(bytes.fromhex(VALID))
-    other = RuuviSample(**{**s.__dict__, "mac": "F6:70:E3:89:EC:9F"})
-    monkeypatch.setattr(r, "scan", lambda seconds: {MAC: (-60, s)})
-    assert r.find_tag() == MAC
-    monkeypatch.setattr(r, "scan", lambda seconds: {})
+    assert pick_tag({MAC: -60}, 20) == MAC
     with pytest.raises(EnvSensorError, match="no RuuviTag"):
-        r.find_tag()
-    monkeypatch.setattr(
-        r, "scan", lambda seconds: {MAC: (-80, s), other.mac: (-50, other)}
-    )
+        pick_tag({}, 20)
     with pytest.raises(EnvSensorError, match="2 RuuviTags.*F6:70.*CB:B8"):
-        r.find_tag()
+        pick_tag({MAC: -80, "F6:70:E3:89:EC:9F": -50}, 20)
+
+
+def test_autodetect_adopts_tag_from_own_scanner():
+    from types import SimpleNamespace
+
+    adv = SimpleNamespace(rssi=-55, manufacturer_data={0x0499: bytes.fromhex(VALID)})
+    tag = RuuviTag(None, start=False)
+    tag._on_advert(None, adv)
+    assert not tag._samples  # nothing kept before a tag is chosen
+    assert tag.autodetect(seconds=0) == MAC
+    tag._on_advert(None, adv)
+    assert tag.latest().mac == MAC

@@ -265,9 +265,12 @@ def test_ruuvi_rejects_rh_pct(tmp_path):
 
 
 def test_capture_autodetects_single_ruuvi(tmp_path, monkeypatch):
-    import vol_cal.ruuvi
-
-    monkeypatch.setattr(vol_cal.ruuvi, "find_tag", lambda: "F6:70:E3:89:EC:9F")
+    monkeypatch.setattr(
+        _FakeTag,
+        "autodetect",
+        lambda self: setattr(self, "mac", "F6:70:E3:89:EC:9F"),
+        raising=False,
+    )
     csv = tmp_path / "s.csv"
     tags = _fake_ruuvi(monkeypatch, ["21.83,1027.31,41.2"])
     _run(monkeypatch, csv, "full", ["299.8217"], ["A-01", "1", "21.95", "", ""],
