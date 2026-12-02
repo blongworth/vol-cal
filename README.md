@@ -116,6 +116,41 @@ uv run --no-project --with adafruit-circuitpython-bitmap-font python scripts/pre
 
 To change font sizes, edit `FONTS` in `scripts/make_eink_fonts.py` and regenerate the fonts (run with `uv run --with freetype-py`; see the script's docstring).
 
+### Air conditions from a RuuviTag
+
+A RuuviTag (e.g. the Pro 4in1) broadcasts temperature, humidity and pressure over Bluetooth LE about once a second. With `--ruuvi MAC`, `capture --stage full` records all three on each row. Use it instead of `--env-port`; the two can't be combined, and `--rh-pct` isn't allowed because the tag measures RH.
+
+1. **Install.** `uv sync --extra balance --extra ruuvi` (adds bleak). On macOS, allow Bluetooth for your terminal app (System Settings → Privacy & Security → Bluetooth) the first time.
+2. **Find the tag.** `uv run vol-cal ruuvi` lists the tags it hears, with signal strength and current readings. macOS hides Bluetooth addresses, so tags are identified by the MAC inside their broadcast, which is also the MAC shown in the Ruuvi Station app.
+3. **Check it.** `uv run vol-cal ruuvi --mac CB:B8:33:4C:88:4F` prints 90 s means every 5 s. Compare them with a reference thermometer, hygrometer and barometer (station pressure, not sea-level).
+4. **Capture.**
+
+   ```sh
+   uv run vol-cal capture session.csv --port /dev/cu.usbserial-XXXX --stage full \
+       --ruuvi CB:B8:33:4C:88:4F --operator BL
+   ```
+
+   - With only one tag in range, `--ruuvi` alone (no MAC) finds it in a 20 s scan at startup. If it hears none or several, capture stops and lists what it heard; give the MAC then.
+   - Values recorded are means of the broadcasts in the last 90 s (`--ruuvi-window`), taken when the balance reports a stable weight. Repeats of the same measurement are counted once.
+   - On macOS only some broadcasts get through, typically one every 5–10 s with occasional 30 s gaps, so a 90 s mean usually has about 10 readings. Air T, P and RH change slowly, so the longer window costs little.
+   - If fewer than 2 broadcasts arrived in the window, capture asks for T, P and RH by hand, so the weighing isn't lost.
+
+Only Ruuvi data format 5 (RAWv2) is decoded, which is the default on current firmware. If `vol-cal ruuvi` hears nothing with the tag nearby, check its format in Ruuvi Station. Keep the tag near the balance, out of drafts and away from hands and lamps.
+
+**Uncertainties for `compute`.** As for the DPS310, use the spec-sheet accuracy as the standard uncertainty:
+
+```sh
+uv run vol-cal compute session.csv -o out/ --typeb t_air_c=0.1 --typeb p_air_hpa=1 --typeb rh_pct=2
+```
+
+| quantity | sensor (Pro 4in1) | spec | contribution to V₂₀ (141 mL) |
+|---|---|---|---|
+| air temperature | TI TMP117 | ±0.1 °C | 0.00006 mL |
+| pressure | Infineon DPS310 | ±1 hPa | 0.00015 mL |
+| relative humidity | Sensirion SHTC3 | ±2 %RH (20–80 %RH, 25 °C) | 0.00003 mL |
+
+The Type B total stays at about 0.0032 mL, the same as with the defaults, because water temperature (0.0029 mL) dominates it. The ±0.1 °C covers the sensor only. If the tag sits outside the balance's draft shield, the air it measures can differ from the air around the flask by more than that, and the default `t_air_c=0.2` is the safer choice. Its contribution is still only 0.0001 mL. The spec figures come from Ruuvi's product page. Replace them with your own comparison against reference instruments if you have one.
+
 ## Compute
 
 ```sh
