@@ -81,3 +81,20 @@ def test_too_few_samples_raises():
 def test_ident_times_out_without_data():
     with pytest.raises(EnvSensorError, match="nothing heard"):
         RuuviTag(MAC, start=False).ident(timeout_s=0.01)
+
+
+def test_find_tag_one_none_many(monkeypatch):
+    import vol_cal.ruuvi as r
+
+    s = decode_df5(bytes.fromhex(VALID))
+    other = RuuviSample(**{**s.__dict__, "mac": "F6:70:E3:89:EC:9F"})
+    monkeypatch.setattr(r, "scan", lambda seconds: {MAC: (-60, s)})
+    assert r.find_tag() == MAC
+    monkeypatch.setattr(r, "scan", lambda seconds: {})
+    with pytest.raises(EnvSensorError, match="no RuuviTag"):
+        r.find_tag()
+    monkeypatch.setattr(
+        r, "scan", lambda seconds: {MAC: (-80, s), other.mac: (-50, other)}
+    )
+    with pytest.raises(EnvSensorError, match="2 RuuviTags.*F6:70.*CB:B8"):
+        r.find_tag()

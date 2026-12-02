@@ -186,9 +186,21 @@ def _open_env(a: argparse.Namespace):
     from vol_cal.envsensor import EnvSensor, EnvSensorError
 
     if a.ruuvi:
-        from vol_cal.ruuvi import RuuviTag
+        from vol_cal.ruuvi import RuuviTag, find_tag
 
-        env, where = RuuviTag(a.ruuvi, window_s=a.ruuvi_window), "Bluetooth"
+        if a.ruuvi == "auto":
+            print("looking for a RuuviTag (20 s) ...")
+            try:
+                a.ruuvi = find_tag()
+            except EnvSensorError as e:
+                raise SystemExit(f"RuuviTag autodetect failed: {e}") from e
+            print(f"found RuuviTag {a.ruuvi}")
+        try:
+            env, where = RuuviTag(a.ruuvi, window_s=a.ruuvi_window), "Bluetooth"
+        except ValueError as e:  # e.g. the CSV path taken as the MAC
+            raise SystemExit(
+                f"--ruuvi: {e} (put the CSV before --ruuvi, or give the MAC)"
+            ) from e
         print(f"listening for RuuviTag {env.mac} ...")
     else:
         env, where = EnvSensor(a.env_port), a.env_port
@@ -494,8 +506,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     air.add_argument(
         "--ruuvi",
+        nargs="?",
+        const="auto",
         metavar="MAC",
-        help="RuuviTag MAC; reads air T, P and RH over Bluetooth at each full weighing",
+        help="read air T, P and RH from a RuuviTag over Bluetooth at each full "
+        "weighing; without MAC, use the one tag in range",
     )
     k.add_argument(
         "--ruuvi-window",

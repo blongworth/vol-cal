@@ -130,6 +130,7 @@ A RuuviTag (e.g. the Pro 4in1) broadcasts temperature, humidity and pressure ove
        --ruuvi CB:B8:33:4C:88:4F --operator BL
    ```
 
+   - With only one tag in range, `--ruuvi` alone (no MAC) finds it in a 20 s scan at startup. If it hears none or several, capture stops and lists what it heard; give the MAC then.
    - Values recorded are means of the broadcasts in the last 90 s (`--ruuvi-window`), taken when the balance reports a stable weight. Repeats of the same measurement are counted once.
    - On macOS only some broadcasts get through, typically one every 5–10 s with occasional 30 s gaps, so a 90 s mean usually has about 10 readings. Air T, P and RH change slowly, so the longer window costs little.
    - If fewer than 2 broadcasts arrived in the window, capture asks for T, P and RH by hand, so the weighing isn't lost.

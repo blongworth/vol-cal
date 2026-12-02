@@ -259,3 +259,24 @@ def scan(seconds: float = 10.0) -> dict[str, tuple[int, RuuviSample]]:
 
     asyncio.run(listen())
     return found
+
+
+def find_tag(seconds: float = 20.0) -> str:
+    """MAC of the one RuuviTag heard in ``seconds``.
+
+    Raises EnvSensorError if none is heard, or if more than one is (then the
+    MAC has to be given, so the wrong tag isn't used).
+    """
+    found = scan(seconds)
+    if not found:
+        raise EnvSensorError(
+            f"no RuuviTag heard in {seconds:g} s "
+            "(in range? broadcasting format 5? Bluetooth allowed for this app?)"
+        )
+    if len(found) > 1:
+        tags = ", ".join(
+            f"{mac} ({rssi} dBm)"
+            for mac, (rssi, _) in sorted(found.items(), key=lambda kv: -kv[1][0])
+        )
+        raise EnvSensorError(f"{len(found)} RuuviTags heard: {tags}; give --ruuvi MAC")
+    return next(iter(found))

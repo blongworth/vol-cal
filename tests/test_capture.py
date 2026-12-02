@@ -262,3 +262,15 @@ def test_ruuvi_rejects_rh_pct(tmp_path):
     argv = ["capture", str(tmp_path / "x.csv"), "--port", "p", "--stage", "full",
             "--ruuvi", "CB:B8:33:4C:88:4F", "--rh-pct", "40"]  # fmt: skip
     assert main(argv) == 2
+
+
+def test_capture_autodetects_single_ruuvi(tmp_path, monkeypatch):
+    import vol_cal.ruuvi
+
+    monkeypatch.setattr(vol_cal.ruuvi, "find_tag", lambda: "F6:70:E3:89:EC:9F")
+    csv = tmp_path / "s.csv"
+    tags = _fake_ruuvi(monkeypatch, ["21.83,1027.31,41.2"])
+    _run(monkeypatch, csv, "full", ["299.8217"], ["A-01", "1", "21.95", "", ""],
+         extra=["--ruuvi"])  # fmt: skip
+    assert tags[0].mac == "F6:70:E3:89:EC:9F"
+    assert pl.read_csv(csv, infer_schema=False)["rh_pct"].to_list() == ["41.2"]
