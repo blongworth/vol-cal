@@ -521,7 +521,7 @@ def _(mo):
 
 
 @app.cell
-def _(BLUE, LAYOUT, TypeB, cfg, go, mo, rep, sensitivity_budget):
+def _(BLUE, LAYOUT, cfg, go, mo, rep, sensitivity_budget):
     _r = rep.row(0, named=True)
     nominal_inputs = {
         "m_empty_g": _r["m_empty_g"],
@@ -604,23 +604,44 @@ def _(
 
 
 @app.cell
-def _(BLUE, GRAY, LAYOUT, RED, flasks, go, mo, pl, rep):
+def _(GRAY, LAYOUT, flasks, go, mo, pl, rep):
     _s_p = flasks["pooled_sd_ml"][0]
     _dof = flasks["pooled_dof"][0]
     _fl = flasks.select("flask_id", "qc_pass")
-    _d = rep.join(_fl, on="flask_id")
+    _d = rep.join(_fl, on="flask_id").with_columns(
+        date=pl.col("session_key").fill_null("no date")
+    )
+    # categorical slots in fixed order, one per measurement date (chronological)
+    _palette = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"]
+    _dates = sorted(_d["date"].unique())
     _fig = go.Figure()
-    for _ok, _color, _name in [(True, BLUE, "pass"), (False, RED, "flagged")]:
-        _sub = _d.filter(pl.col("qc_pass") == _ok)
+    for _i, _date in enumerate(_dates):
+        _sub = _d.filter(pl.col("date") == _date)
         _fig.add_scatter(
             x=_sub["flask_id"],
             y=_sub["dev_from_flask_mean_ml"],
             mode="markers",
+            name=_date,
+            marker={
+                # more dates than slots: the rest in gray (never reuse a hue)
+                "color": _palette[_i] if _i < len(_palette) else GRAY,
+                "size": 9,
+                "symbol": ["circle" if _ok else "x" for _ok in _sub["qc_pass"]],
+                "line": {"color": "white", "width": 1},
+            },
+            customdata=_sub.select("replicate", "operator", "date").to_numpy(),
+            hovertemplate="%{x} rep %{customdata[0]} (%{customdata[1]}, "
+            "%{customdata[2]}): %{y:+.4f} mL<extra></extra>",
+        )
+    # shape key: circle = flask passes QC, x = flask flagged
+    for _sym, _name in [("circle", "flask passes QC"), ("x", "flask flagged")]:
+        _fig.add_scatter(
+            x=[None],
+            y=[None],
+            mode="markers",
             name=_name,
-            marker={"color": _color, "size": 9, "symbol": "circle" if _ok else "x"},
-            customdata=_sub.select("replicate", "operator").to_numpy(),
-            hovertemplate="%{x} rep %{customdata[0]} (%{customdata[1]}): "
-            "%{y:+.4f} mL<extra></extra>",
+            marker={"color": GRAY, "size": 9, "symbol": _sym},
+            legendgroup="qc",
         )
     for _k in (-2, 2):
         _fig.add_hline(y=_k * _s_p, line={"color": GRAY, "width": 1, "dash": "dot"})
