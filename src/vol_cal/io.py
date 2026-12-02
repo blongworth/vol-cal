@@ -80,10 +80,50 @@ class Issue:
     level: str  # "error" or "warning"
     row: int | None  # spreadsheet row number (header = row 1)
     message: str
+    # the message without row-specific values; row warnings that share it are
+    # listed together by summarize_issues()
+    kind: str | None = None
 
     def __str__(self) -> str:
         where = f"row {self.row}: " if self.row is not None else ""
         return f"{self.level.upper()}: {where}{self.message}"
+
+
+def summarize_issues(issues: list[Issue], df: pl.DataFrame) -> list[str]:
+    """One line per general issue; row warnings of one kind are combined.
+
+    For each kind, the flasks are listed by measurement date (UTC date of
+    ``datetime_utc``, else the ``session`` label), with the replicates named
+    when only some of a flask's replicates that day are affected. ``df`` is
+    the frame returned by ``read_input``.
+    """
+    day = pl.coalesce(
+        pl.col("datetime_utc").dt.date().cast(pl.String), pl.col("session")
+    ).fill_null("no date")
+    rows = df.select("sheet_row", "flask_id", "replicate", day.alias("day"))
+    lines: list[str] = []
+    grouped: dict[str, list[int]] = {}
+    for i in issues:
+        if i.kind is None or i.row is None:
+            lines.append(str(i))
+        else:
+            grouped.setdefault(i.kind, []).append(i.row)
+    for kind, hit in grouped.items():
+        lines.append(f"WARNING: {kind} ({len(hit)} row(s)):")
+        sel = rows.filter(pl.col("sheet_row").is_in(hit))
+        for (d,), g in sorted(
+            sel.group_by("day"), key=lambda kv: (kv[0][0] == "no date", kv[0][0])
+        ):
+            flasks = []
+            for f in sorted(g["flask_id"].unique()):
+                reps = sorted(g.filter(pl.col("flask_id") == f)["replicate"])
+                n_day = rows.filter(
+                    (pl.col("flask_id") == f) & (pl.col("day") == d)
+                ).height
+                part = "" if len(reps) == n_day else f" (r{','.join(map(str, reps))})"
+                flasks.append(f"{f}{part}")
+            lines.append(f"  {d}: {', '.join(flasks)}")
+    return lines
 
 
 def template(
@@ -168,10 +208,19 @@ def read_input(
     for c in [*FLOAT_COLS, "replicate", "datetime_utc"]:
         mask = df[c].is_null() & raw[c].is_not_null()
         for r, v in zip(raw["sheet_row"].filter(mask), raw[c].filter(mask)):
-            level = "warning" if c == "datetime_utc" else "error"
-            issues.append(
-                Issue(level, r, f"{c} value {v!r} is not a valid number/date")
-            )
+            if c == "datetime_utc":
+                issues.append(
+                    Issue(
+                        "warning",
+                        r,
+                        f"{c} value {v!r} is not a valid date",
+                        kind="datetime_utc is not a valid date",
+                    )
+                )
+            else:
+                issues.append(
+                    Issue("error", r, f"{c} value {v!r} is not a valid number")
+                )
 
     for c in REQUIRED:
         for r in df.filter(pl.col(c).is_null() & raw[c].is_null())["sheet_row"]:
@@ -205,7 +254,12 @@ def read_input(
         .iter_rows()
     ):
         issues.append(
-            Issue("warning", r, f"net water mass {v:.3f} g outside {lo}-{hi} g")
+            Issue(
+                "warning",
+                r,
+                f"net water mass {v:.3f} g outside {lo}-{hi} g",
+                kind=f"net water mass outside {lo}-{hi} g",
+            )
         )
 
     for r, tw, ta in (
@@ -219,6 +273,8 @@ def read_input(
                 r,
                 f"water ({tw} degC) and air ({ta} degC) differ by >"
                 f"{max_water_air_dt_c} degC; flask/water may not be equilibrated",
+                kind=f"water and air differ by >{max_water_air_dt_c} degC; "
+                "flask/water may not be equilibrated",
             )
         )
 
@@ -229,7 +285,10 @@ def read_input(
     for r in half_check["sheet_row"]:
         issues.append(
             Issue(
-                "warning", r, "only one of check_mass_cert_g/reading_g given; k_bal=1"
+                "warning",
+                r,
+                "only one of check_mass_cert_g/reading_g given; k_bal=1",
+                kind="only one of check_mass_cert_g/reading_g given; k_bal=1",
             )
         )
 
@@ -242,6 +301,7 @@ def read_input(
                 "warning",
                 r,
                 "no session or datetime_utc; row left out of the session analysis",
+                kind="no session or datetime_utc; left out of the session analysis",
             )
         )
 

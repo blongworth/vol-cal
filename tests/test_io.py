@@ -75,3 +75,28 @@ def test_partly_filled_row_is_still_an_error(tmp_path):
     p.write_text(GOOD + "F2,1,C,100.0,,,,,\n")
     with pytest.raises(ValidationError, match="missing m_full_g"):
         read_input(p)
+
+
+def test_summarize_issues_groups_row_warnings_by_date(tmp_path):
+    from vol_cal.io import summarize_issues
+
+    p = tmp_path / "in.csv"
+    p.write_text(
+        "flask_id,replicate,datetime_utc,m_empty_g,m_full_g,t_water_c,t_air_c,"
+        "p_air_hpa,rh_pct,bogus\n"
+        "F1,1,2026-11-24T18:00:00Z,100.000,224.610,18.5,20.2,1013,50,\n"
+        "F1,2,2026-11-24T18:10:00Z,100.001,224.612,20.1,20.2,1013,50,\n"
+        "F2,1,2026-11-24T18:20:00Z,100.000,224.610,18.5,20.2,1013,50,\n"
+        "F2,2,2026-11-24T18:30:00Z,100.000,224.610,18.5,20.2,1013,50,\n"
+        "F1,3,2026-11-25T18:00:00Z,100.000,224.610,18.5,20.2,1013,50,\n"
+    )
+    df, issues = read_input(p)
+    assert summarize_issues(issues, df) == [
+        "WARNING: ignoring unknown column(s): bogus",
+        (
+            "WARNING: water and air differ by >1.0 degC; flask/water may not be "
+            "equilibrated (4 row(s)):"
+        ),
+        "  2026-11-24: F1 (r1), F2",
+        "  2026-11-25: F1",
+    ]

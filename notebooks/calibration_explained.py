@@ -18,7 +18,7 @@ def _():
         water_density,
         water_density_tanaka,
     )
-    from vol_cal.io import ValidationError, read_input
+    from vol_cal.io import ValidationError, read_input, summarize_issues
     from vol_cal.pipeline import Config, analyze_sessions, calibrate
     from vol_cal.uncertainty import (
         TypeB,
@@ -67,6 +67,7 @@ def _():
         pl,
         read_input,
         sensitivity_budget,
+        summarize_issues,
         volume_20,
         volume_at,
         volume_tc,
@@ -117,14 +118,18 @@ def _(mo):
 
 
 @app.cell
-def _(ValidationError, csv_path, mo, read_input):
+def _(ValidationError, csv_path, mo, read_input, summarize_issues):
     try:
         raw, issues = read_input(csv_path.value)
         load_msg = mo.md(
             f"Loaded **{raw.height}** replicate rows, "
             f"**{raw['flask_id'].n_unique()}** flasks."
             + (
-                "\n\n**Warnings:**\n\n" + "\n".join(f"- {i}" for i in issues)
+                "\n\n**Warnings:**\n\n"
+                + "\n".join(
+                    f"    - {ln.strip()}" if ln.startswith("  ") else f"- {ln}"
+                    for ln in summarize_issues(issues, raw)
+                )
                 if issues
                 else " No validation warnings."
             )

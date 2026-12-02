@@ -8,7 +8,13 @@ from pathlib import Path
 
 import polars as pl
 
-from vol_cal.io import ValidationError, read_input, template, write_outputs
+from vol_cal.io import (
+    ValidationError,
+    read_input,
+    summarize_issues,
+    template,
+    write_outputs,
+)
 from vol_cal.pipeline import Config, analyze_sessions, calibrate
 from vol_cal.uncertainty import TypeB
 
@@ -23,8 +29,8 @@ def _compute(a: argparse.Namespace) -> int:
     except ValidationError as e:
         print(f"Input has errors; nothing written.\n{e}", file=sys.stderr)
         return 1
-    for i in issues:
-        print(i, file=sys.stderr)
+    for line in summarize_issues(issues, df):
+        print(line, file=sys.stderr)
     cfg = Config(
         alpha_default=a.alpha,
         air_saturated=not a.air_free_water,
