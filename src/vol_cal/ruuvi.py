@@ -18,7 +18,9 @@ Format 5 payload (manufacturer ID 0x0499, big-endian, 24 bytes):
     18-23  MAC address
 
 macOS hides BLE addresses from programs, so tags are identified by the MAC
-inside the payload. Requires the optional extra: ``uv sync --extra ruuvi``
+inside the payload. macOS also passes on only some broadcasts, typically one
+every 5-10 s (sometimes gaps of 30 s), hence the long default window.
+Requires the optional extra: ``uv sync --extra ruuvi``
 (bleak).
 """
 
@@ -122,8 +124,8 @@ class RuuviTag:
     def __init__(
         self,
         mac: str,
-        window_s: float = 30.0,
-        min_samples: int = 3,
+        window_s: float = 90.0,
+        min_samples: int = 2,
         clock=time.monotonic,
         start: bool = True,
     ):
@@ -188,7 +190,7 @@ class RuuviTag:
             await self._stop.wait()
 
     # -- EnvSensor interface ----------------------------------------------
-    def ident(self, timeout_s: float = 15.0) -> str:
+    def ident(self, timeout_s: float = 30.0) -> str:
         """Wait for the first advertisement from this tag."""
         self._first.wait(timeout_s)
         self._raise_thread_error()

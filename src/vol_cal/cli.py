@@ -500,9 +500,9 @@ def build_parser() -> argparse.ArgumentParser:
     k.add_argument(
         "--ruuvi-window",
         type=float,
-        default=30.0,
+        default=90.0,
         metavar="S",
-        help="RuuviTag averaging window, s (default 30)",
+        help="RuuviTag averaging window, s (default 90)",
     )
     k.add_argument(
         "--rh-pct", type=float, help="lab relative humidity, %% (otherwise prompted)"
@@ -513,11 +513,13 @@ def build_parser() -> argparse.ArgumentParser:
         "ruuvi", help="list RuuviTags nearby, or show one tag's readings"
     )
     r.add_argument("--mac", help="show this tag's readings (default: list tags)")
-    r.add_argument("--seconds", type=float, default=10.0, help="scan time, s")
+    r.add_argument(
+        "--seconds", type=float, default=30.0, help="scan / first-contact time, s"
+    )
     r.add_argument(
         "--interval", type=float, default=5.0, help="with --mac: print every S s"
     )
-    r.add_argument("--window", type=float, default=30.0, help="with --mac: mean, s")
+    r.add_argument("--window", type=float, default=90.0, help="with --mac: mean, s")
     r.set_defaults(func=_ruuvi)
     return p
 

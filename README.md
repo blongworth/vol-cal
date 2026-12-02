@@ -122,7 +122,7 @@ A RuuviTag (e.g. the Pro 4in1) broadcasts temperature, humidity and pressure ove
 
 1. **Install.** `uv sync --extra balance --extra ruuvi` (adds bleak). On macOS, allow Bluetooth for your terminal app (System Settings → Privacy & Security → Bluetooth) the first time.
 2. **Find the tag.** `uv run vol-cal ruuvi` lists the tags it hears, with signal strength and current readings. macOS hides Bluetooth addresses, so tags are identified by the MAC inside their broadcast, which is also the MAC shown in the Ruuvi Station app.
-3. **Check it.** `uv run vol-cal ruuvi --mac CB:B8:33:4C:88:4F` prints 30 s means every 5 s. Compare them with a reference thermometer, hygrometer and barometer (station pressure, not sea-level).
+3. **Check it.** `uv run vol-cal ruuvi --mac CB:B8:33:4C:88:4F` prints 90 s means every 5 s. Compare them with a reference thermometer, hygrometer and barometer (station pressure, not sea-level).
 4. **Capture.**
 
    ```sh
@@ -130,8 +130,9 @@ A RuuviTag (e.g. the Pro 4in1) broadcasts temperature, humidity and pressure ove
        --ruuvi CB:B8:33:4C:88:4F --operator BL
    ```
 
-   - Values recorded are means of the broadcasts in the last 30 s (`--ruuvi-window`), taken when the balance reports a stable weight. Repeats of the same measurement are counted once.
-   - If fewer than 3 broadcasts arrived in the window, capture asks for T, P and RH by hand, so the weighing isn't lost.
+   - Values recorded are means of the broadcasts in the last 90 s (`--ruuvi-window`), taken when the balance reports a stable weight. Repeats of the same measurement are counted once.
+   - On macOS only some broadcasts get through, typically one every 5–10 s with occasional 30 s gaps, so a 90 s mean usually has about 10 readings. Air T, P and RH change slowly, so the longer window costs little.
+   - If fewer than 2 broadcasts arrived in the window, capture asks for T, P and RH by hand, so the weighing isn't lost.
 
 Only Ruuvi data format 5 (RAWv2) is decoded, which is the default on current firmware. If `vol-cal ruuvi` hears nothing with the tag nearby, check its format in Ruuvi Station. Keep the tag near the balance, out of drafts and away from hands and lamps.
 
