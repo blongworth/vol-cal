@@ -1089,7 +1089,11 @@ def _(BLUE, GRAY, LAYOUT, ORANGE, RED, go, mo, pl, rep, repro, sa):
 def _(flasks, mo, repro):
     _med = flasks["U_expanded_ml"].median()
     _rel = 100 * _med / flasks["v20_mean_ml"].median()
-    _share = _rel / 0.1 * 100
+    # uncertainties add in quadrature: volume's share of the O2 variance is
+    # (U_rel / 0.1 %)^2; the linear ratio is only the all-errors-aligned worst case
+    _ratio = _rel / 0.1
+    _var_share = 100 * _ratio**2
+    _left = (0.1**2 - _rel**2) ** 0.5 if _rel < 0.1 else 0.0
     _s_p = flasks["pooled_sd_ml"][0]
     _n_pass = flasks["qc_pass"].sum()
     _dominant = (
@@ -1117,7 +1121,16 @@ def _(flasks, mo, repro):
     | flasks passing QC | {_n_pass} of {flasks.height} |
     | Langdon (2010): achievable volume uncertainty | ±0.003 mL |
     | GO-SHIP O₂ accuracy target | < 0.1 % |
-    | share of the 0.1 % O₂ budget used by volume | {_share:.1f} % |
+    | **share of the O₂ variance from volume**, $(U_\text{{rel}}/0.1\,\%)^2$ | **{_var_share:.2f} %** |
+    | budget left for all other O₂ terms, $\sqrt{{0.1^2 - U_\text{{rel}}^2}}$ | {_left:.4f} % |
+    | U as a fraction of the 0.1 % target (linear ratio) | {100 * _ratio:.1f} % |
+
+    Independent uncertainties add in quadrature, so the volume term's share of
+    the O₂ uncertainty is the square of the ratio, not the ratio itself. The
+    linear ratio only applies if every error pushed the same way. Both figures
+    take the 0.1 % target as an expanded (~95 %) uncertainty, like U. If it is
+    one standard uncertainty instead, compare $u = U/2$: the variance share is
+    then a quarter of the value above ({_var_share / 4:.2f} %).
 
     {_dominant}
     """)
