@@ -620,6 +620,101 @@ def _(
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
+    ### Type A vs Type B
+
+    **Which kind of error matters more?** Each flask's combined uncertainty is
+    $u_c^2 = u_A^2 + u_B^2$, so $u_A^2/u_c^2$ and $u_B^2/u_c^2$ are the shares of
+    its variance from repeat fills and from the instruments and formulas. A
+    large Type A share means the fill technique and more replicates on more days
+    will help; a large Type B share means better instruments will.
+
+    **Could the instruments explain the scatter?** Compare the standard deviation
+    $s$ of a flask's fills with $u_B$. If $s/u_B$ is about 1 or less, the
+    fill-to-fill scatter is no more than the Type B budget allows. Above about 2,
+    the scatter is larger than chance would give with 3–5 fills and comes from
+    filling and handling (meniscus, stopper, bubbles, wiping), or from an error
+    the budget is missing. Not every Type B component changes from fill to fill
+    (a thermometer bias is the same every time), so $u_B$ is a generous
+    yardstick: a large ratio is a firm result.
+    """)
+    return
+
+
+@app.cell
+def _(BLUE, LAYOUT, ORANGE, flasks, go, mo, pl, sa):
+    _ab = (
+        flasks.select("flask_id", "n", "sd_ml", "u_typeA_ml", "u_typeB_ml")
+        .with_columns(
+            share_a=100
+            * pl.col("u_typeA_ml") ** 2
+            / (pl.col("u_typeA_ml") ** 2 + pl.col("u_typeB_ml") ** 2),
+        )
+        .with_columns(
+            share_b=100 - pl.col("share_a"),
+            s_over_ub=pl.when(pl.col("n") >= 2).then(
+                pl.col("sd_ml") / pl.col("u_typeB_ml")
+            ),
+        )
+        .sort("flask_id", descending=True)  # top-to-bottom in the bar chart
+    )
+    _u_b = float(flasks["u_typeB_ml"].median())
+    _lab = [("pooled repeatability $s_p$", flasks["pooled_sd_ml"][0])]
+    if sa is not None:
+        _lab.append(("within-session $s_r$ (section 9)", sa.s_repeat_ml))
+    _lab_rows = "\n    ".join(
+        f"| {name} | {s_:.4f} mL | {s_ / _u_b:.1f} |" for name, s_ in _lab
+    )
+
+    _fig = go.Figure()
+    for _col, _name, _color in [
+        ("share_a", "Type A (repeat fills)", BLUE),
+        ("share_b", "Type B (instruments, formulas)", ORANGE),
+    ]:
+        _fig.add_bar(
+            y=_ab["flask_id"],
+            x=_ab[_col],
+            orientation="h",
+            name=_name,
+            marker={"color": _color, "line": {"color": "white", "width": 2}},
+            hovertemplate="%{y}: %{x:.1f} % of variance<extra>" + _name + "</extra>",
+        )
+    _fig.update_layout(
+        **{**LAYOUT, "height": max(300, 22 * _ab.height + 120)},
+        barmode="stack",
+        title="Share of each flask's variance u_c²",
+        xaxis={"title": "% of u_c²", "range": [0, 100]},
+        legend={"orientation": "h", "y": -0.15},
+    )
+    mo.vstack(
+        [
+            mo.md(rf"""
+    Median over flasks: Type A **{_ab["share_a"].median():.0f} %** of the
+    variance, Type B **{_ab["share_b"].median():.0f} %**
+    (median $u_B$ = {_u_b:.4f} mL).
+
+    | lab-wide scatter | s | s / u_B |
+    |---|---|---|
+    {_lab_rows}
+    """),
+            _fig,
+            _ab.sort("flask_id").select(
+                "flask_id",
+                "n",
+                pl.col("u_typeA_ml").round(4),
+                pl.col("u_typeB_ml").round(4),
+                pl.col("share_a").round(1).alias("type_A_pct"),
+                pl.col("share_b").round(1).alias("type_B_pct"),
+                pl.col("sd_ml").round(4),
+                pl.col("s_over_ub").round(1),
+            ),
+        ]
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
     ## 8. Repeat measurements
 
     The pooled repeatability $s_p$ is the scatter of each fill about its own
