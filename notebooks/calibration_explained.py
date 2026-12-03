@@ -76,7 +76,7 @@ def _():
     )
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
     # Gravimetric calibration of Winkler oxygen flasks
@@ -118,7 +118,7 @@ def _(mo):
 
 
 @app.cell
-def _(ValidationError, csv_path, mo, read_input, summarize_issues):
+def _(ValidationError, csv_path, mo, pl, read_input, summarize_issues):
     try:
         raw, issues = read_input(csv_path.value)
         load_msg = mo.md(
@@ -139,6 +139,10 @@ def _(ValidationError, csv_path, mo, read_input, summarize_issues):
         load_msg = mo.callout(
             mo.md(f"**Input errors**\n\n```\n{e}\n```"), kind="danger"
         )
+    # a session is the `session` label if given, else the UTC date
+    session_expr = pl.coalesce(
+        pl.col("session"), pl.col("datetime_utc").dt.strftime("%Y-%m-%d")
+    )
     is_synthetic = raw is not None and (raw["balance_id"] == "SYNTHETIC").any()
     # typical flask size in this file, for the illustrative numbers below
     net_nom = (
@@ -161,10 +165,10 @@ def _(ValidationError, csv_path, mo, read_input, summarize_issues):
             else mo.md(""),
         ]
     )
-    return net_nom, raw, v_nom
+    return net_nom, raw, session_expr, v_nom
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
     ## 1. The measurement equation
@@ -194,19 +198,37 @@ def _(mo):
     return
 
 
+@app.cell(hide_code=True)
+def _(air_saturation_correction, mo, v_nom, water_density_tanaka):
+    _drho = (water_density_tanaka(20.05) - water_density_tanaka(19.95)) / 0.1
+    mo.md(rf"""
+    ## 2. Water density
+
+    Tanaka et al. (2001), the formula NIST GLP 10 specifies, for air-free water:
+
+    $$\rho_w = a_5\left[1 - \frac{{(t+a_1)^2\,(t+a_2)}}{{a_3\,(t+a_4)}}\right]$$
+
+    with $a_1=-3.983035$ °C, $a_2=301.797$ °C, $a_3=522528.9$ °C²,
+    $a_4=69.34881$ °C, $a_5=999.974950$ kg m⁻³. Check value at 20 °C: **998.2067**
+    (computed: {water_density_tanaka(20.0):.4f}).
+
+    DI water that has stood open in the lab is air-saturated, which lowers its
+    density by $(-4.612 + 0.106\,t)\times10^{{-3}}$ kg m⁻³
+    ({air_saturation_correction(20.0) * 1000:.2f} g m⁻³ at 20 °C, i.e. 2.5 ppm).
+    This is tiny, but it is applied by default.
+
+    **Why water temperature matters most:** at 20 °C,
+    dρ_w/dt = {_drho:.3f} kg m⁻³ °C⁻¹, which is {-_drho / 998.2 * 1e6:.0f} ppm per °C, or
+    **{-_drho / 998.2 * v_nom:.4f} mL per °C** on a {v_nom:.0f} mL flask. Reading the water
+    temperature 0.1 °C wrong costs about {-_drho / 998.2 * v_nom * 0.1:.4f} mL, close to Langdon's whole
+    ±0.003 mL. Use a calibrated thermometer with 0.01 °C resolution in the fill
+    water, and let the water and flasks equilibrate to room temperature.
+    """)
+    return
+
+
 @app.cell
-def _(
-    BLUE,
-    LAYOUT,
-    ORANGE,
-    air_saturation_correction,
-    go,
-    mo,
-    np,
-    v_nom,
-    water_density,
-    water_density_tanaka,
-):
+def _(BLUE, LAYOUT, ORANGE, go, np, water_density, water_density_tanaka):
     _t = np.linspace(15, 30, 151)
     _fig = go.Figure()
     _fig.add_scatter(
@@ -229,40 +251,26 @@ def _(
         hovermode="x unified",
         legend={"x": 0.02, "y": 0.05},
     )
-    _drho = (water_density_tanaka(20.05) - water_density_tanaka(19.95)) / 0.1
-    mo.vstack(
-        [
-            mo.md(rf"""
-    ## 2. Water density
+    _fig
+    return
 
-    Tanaka et al. (2001), the formula NIST GLP 10 specifies, for air-free water:
 
-    $$\rho_w = a_5\left[1 - \frac{{(t+a_1)^2\,(t+a_2)}}{{a_3\,(t+a_4)}}\right]$$
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 3. Air density
 
-    with $a_1=-3.983035$ °C, $a_2=301.797$ °C, $a_3=522528.9$ °C²,
-    $a_4=69.34881$ °C, $a_5=999.974950$ kg m⁻³. Check value at 20 °C: **998.2067**
-    (computed: {water_density_tanaka(20.0):.4f}).
-
-    DI water that has stood open in the lab is air-saturated, which lowers its
-    density by $(-4.612 + 0.106\,t)\times10^{{-3}}$ kg m⁻³
-    ({air_saturation_correction(20.0) * 1000:.2f} g m⁻³ at 20 °C, i.e. 2.5 ppm).
-    This is tiny, but it is applied by default.
-
-    **Why water temperature matters most:** at 20 °C,
-    dρ_w/dt = {_drho:.3f} kg m⁻³ °C⁻¹, which is {-_drho / 998.2 * 1e6:.0f} ppm per °C, or
-    **{-_drho / 998.2 * v_nom:.4f} mL per °C** on a {v_nom:.0f} mL flask. Reading the water
-    temperature 0.1 °C wrong costs about {-_drho / 998.2 * v_nom * 0.1:.4f} mL, close to Langdon's whole
-    ±0.003 mL. Use a calibrated thermometer with 0.01 °C resolution in the fill
-    water, and let the water and flasks equilibrate to room temperature.
-    """),
-            _fig,
-        ]
-    )
+    NIST SOP 2 prefers the **CIPM-2007** equation (Option B), which uses
+    temperature, pressure, RH and CO₂ (420 ppm assumed). The simpler Jones (1978)
+    form (Option A) is kept as a cross-check. The two agree to about 1×10⁻⁴ kg m⁻³,
+    which is negligible here: an error of 0.01 kg m⁻³ in ρ_a changes V by only
+    about 0.001 mL. Air density over a sensible range of lab conditions:
+    """)
     return
 
 
 @app.cell
-def _(air_density_cipm2007, air_density_jones, mo, pl):
+def _(air_density_cipm2007, air_density_jones, pl):
     _cond = pl.DataFrame(
         {
             "t_air_c": [18.0, 20.0, 22.0, 20.0, 20.0],
@@ -278,27 +286,12 @@ def _(air_density_cipm2007, air_density_jones, mo, pl):
             air_density_jones(_cond["t_air_c"], _cond["p_air_hpa"], _cond["rh_pct"])
         ).round(5),
     )
-    mo.vstack(
-        [
-            mo.md(r"""
-    ## 3. Air density
-
-    NIST SOP 2 prefers the **CIPM-2007** equation (Option B), which uses
-    temperature, pressure, RH and CO₂ (420 ppm assumed). The simpler Jones (1978)
-    form (Option A) is kept as a cross-check. The two agree to about 1×10⁻⁴ kg m⁻³,
-    which is negligible here: an error of 0.01 kg m⁻³ in ρ_a changes V by only
-    about 0.001 mL.
-
-    A sensible range of lab conditions:
-    """),
-            _cond,
-        ]
-    )
+    _cond
     return
 
 
-@app.cell
-def _(RHO_S_DEFAULT, mo, net_nom, raw, volume_tc, water_density):
+@app.cell(hide_code=True)
+def _(RHO_S_DEFAULT, mo, net_nom, volume_tc, water_density):
     _rho_w = float(water_density(20.0))
     _rho_a = 1.2
     _net = round(net_nom, 1)
@@ -306,7 +299,7 @@ def _(RHO_S_DEFAULT, mo, net_nom, raw, volume_tc, water_density):
     _v_nobuoy = _net / _rho_w * 1000
     _v_naive = _net / 1.0
     mo.md(rf"""
-    ## 4. Buoyancy is not optional
+    ## 4. Size of the buoyancy correction
 
     Using {_net} g of water at 20 °C and ρ_a = 1.2 kg m⁻³:
 
@@ -321,12 +314,11 @@ def _(RHO_S_DEFAULT, mo, net_nom, raw, volume_tc, water_density):
     O₂ accuracy target. The steel weights' density ρ_s = {RHO_S_DEFAULT:.0f} kg m⁻³
     is defined for conventional mass, so it carries no real uncertainty when the
     balance has been adjusted with stainless steel weights.
-    {"" if raw is not None else "(No data loaded.)"}
     """)
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(ALPHA_BOROSILICATE, mo, v_nom, volume_20, volume_at):
     mo.md(rf"""
     ## 5. Thermal expansion of the glass → V₂₀
@@ -353,8 +345,20 @@ def _(ALPHA_BOROSILICATE, mo, v_nom, volume_20, volume_at):
     return
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 6. Calibration results
+
+    Settings (defaults follow NIST/GO-SHIP). Raise u(pressure) and u(RH) when
+    they were not measured at the balance (e.g. a nearby weather station, an
+    assumed humidity).
+    """)
+    return
+
+
 @app.cell
-def _(mo, pl, raw):
+def _(mo, raw, session_expr):
     air_sat = mo.ui.checkbox(value=True, label="air-saturated water")
     air_method = mo.ui.dropdown(
         ["cipm2007", "jones"], value="cipm2007", label="air density"
@@ -363,17 +367,7 @@ def _(mo, pl, raw):
         0.002, 0.05, step=0.001, value=0.010, label="QC max range (mL)"
     )
     _sessions = (
-        sorted(
-            raw.select(
-                pl.coalesce(
-                    pl.col("session"), pl.col("datetime_utc").dt.strftime("%Y-%m-%d")
-                )
-            )
-            .drop_nulls()
-            .to_series()
-            .unique()
-            .to_list()
-        )
+        sorted(raw.select(session_expr).to_series().drop_nulls().unique())
         if raw is not None
         else []
     )
@@ -394,15 +388,14 @@ def _(mo, pl, raw):
         label="u(pressure), hPa",
     )
     u_rh = mo.ui.number(
-        1.0, 30.0, step=1.0, value=float(_args.get("u-rh", 5.0)), label="u(RH), %"
+        1.0,
+        30.0,
+        step=1.0,
+        value=float(_args.get("u-rh", 5.0)),
+        label="u(RH), %",
     )
     mo.vstack(
         [
-            mo.md(
-                "## 6. Calibration results\n\nSettings (defaults follow NIST/GO-SHIP). "
-                "Raise u(pressure) / u(RH) when they were not measured at the "
-                "balance (e.g. a nearby weather station, an assumed humidity)."
-            ),
             mo.hstack([air_sat, air_method, max_range, exclude], justify="start"),
             mo.hstack([u_tw, u_p, u_rh], justify="start"),
         ]
@@ -437,7 +430,7 @@ def _(
     return cfg, flasks, rep, sa
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo, rep):
     _r = rep.row(0, named=True)
     mo.md(rf"""
@@ -456,37 +449,43 @@ def _(mo, rep):
     return
 
 
-@app.cell
-def _(flasks, mo, pl):
-    mo.vstack(
-        [
-            mo.md(
-                "### Per-flask summary\n\nThis is the table written to "
-                "`*_flasks.csv` (import it into Google Sheets as the results tab). "
-                "Flagged flasks should be re-dried and re-measured."
-            ),
-            flasks.select(
-                "flask_id",
-                "n",
-                "n_sessions",
-                pl.col("v20_mean_ml").round(4),
-                pl.col("sd_ml").round(4),
-                pl.col("range_ml").round(4),
-                pl.col("u_repeat_ml").round(4),
-                pl.col("u_session_ml").round(4),
-                pl.col("u_typeA_ml").round(4),
-                pl.col("u_typeB_ml").round(4),
-                pl.col("U_expanded_ml").round(4),
-                pl.col("U_expanded_pct").round(4),
-                "qc_flags",
-                "session_notes",
-            ),
-        ]
-    ) if flasks is not None else mo.md("")
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### Per-flask summary
+
+    This is the table written to `*_flasks.csv` (import it into Google Sheets as
+    the results tab). Flagged flasks should be re-dried and re-measured.
+    """)
     return
 
 
 @app.cell
+def _(flasks, mo, pl):
+    (
+        flasks.select(
+            "flask_id",
+            "n",
+            "n_sessions",
+            pl.col("v20_mean_ml").round(4),
+            pl.col("sd_ml").round(4),
+            pl.col("range_ml").round(4),
+            pl.col("u_repeat_ml").round(4),
+            pl.col("u_session_ml").round(4),
+            pl.col("u_typeA_ml").round(4),
+            pl.col("u_typeB_ml").round(4),
+            pl.col("U_expanded_ml").round(4),
+            pl.col("U_expanded_pct").round(4),
+            "qc_flags",
+            "session_notes",
+        )
+        if flasks is not None
+        else mo.md("")
+    )
+    return
+
+
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
     ## 7. Error analysis
@@ -498,8 +497,12 @@ def _(mo):
       only 2–3 replicates:
         * **repeatability** $s_r$: fill-to-fill scatter within a session (how the
           stopper seats, bubbles, drying, wiping, balance repeatability);
-        * **between-session reproducibility** $s_s$: day-to-day shifts that hit
-          every flask measured that day (thermometer, balance, water batch).
+        * **between-session SD** $s_s$: day-to-day shifts that hit every flask
+          measured that day (thermometer, balance, water batch).
+
+      Together they give the **reproducibility** $s_R = \sqrt{s_r^2 + s_s^2}$:
+      the scatter expected when the same flask is calibrated again on another
+      day (section 9).
 
       For a flask with $n$ fills spread over $k$ distinct sessions,
       $u_A^2 = s_r^2/n + s_s^2/k$. This is why replicates belong on
@@ -520,6 +523,14 @@ def _(mo):
     return
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### Type B budget (typical flask)
+    """)
+    return
+
+
 @app.cell
 def _(BLUE, LAYOUT, cfg, go, mo, rep, sensitivity_budget):
     _r = rep.row(0, named=True)
@@ -532,7 +543,10 @@ def _(BLUE, LAYOUT, cfg, go, mo, rep, sensitivity_budget):
         "rh_pct": _r["rh_pct"],
         "alpha": _r["alpha_used"],
     }
-    budget_kw = {"air_saturated": cfg.air_saturated, "air_method": cfg.air_method}
+    budget_kw = {
+        "air_saturated": cfg.air_saturated,
+        "air_method": cfg.air_method,
+    }
     budget = sensitivity_budget(nominal_inputs, cfg.typeb, **budget_kw)
     _b = budget.sort("contribution_ml")
     _fig = go.Figure(
@@ -549,7 +563,7 @@ def _(BLUE, LAYOUT, cfg, go, mo, rep, sensitivity_budget):
         title="Type B budget: contribution |cᵢ|·u(xᵢ) per component",
         xaxis_title="Standard uncertainty contribution (mL)",
     )
-    mo.vstack([mo.md("### Type B budget (typical flask)"), budget, _fig])
+    mo.vstack([budget, _fig])
     return budget, budget_kw, nominal_inputs
 
 
@@ -603,6 +617,24 @@ def _(
     return
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 8. Repeat measurements
+
+    The pooled repeatability $s_p$ is the scatter of each fill about its own
+    flask's mean, pooled over all flasks. When replicates are on different days,
+    it mixes fill-to-fill scatter with day-to-day shifts; section 9 separates the
+    two.
+
+    Each flask's variance is compared with the pooled variance by an F-test,
+    as NIST SOP 14 does for its duplicate runs. A small p-value means that flask
+    scatters more than the others, which points to a chipped ground joint, a
+    stopper that does not seat consistently, or a handling error.
+    """)
+    return
+
+
 @app.cell
 def _(GRAY, LAYOUT, flasks, go, mo, pl, rep):
     _s_p = flasks["pooled_sd_ml"][0]
@@ -612,7 +644,14 @@ def _(GRAY, LAYOUT, flasks, go, mo, pl, rep):
         date=pl.col("session_key").fill_null("no date")
     )
     # categorical slots in fixed order, one per measurement date (chronological)
-    _palette = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"]
+    _palette = [
+        "#257de0",
+        "#f47230",
+        "#00b894",
+        "#f2a600",
+        "#ee7fac",
+        "#008a17",
+    ]
     _dates = sorted(_d["date"].unique())
     _fig = go.Figure()
     for _i, _date in enumerate(_dates):
@@ -650,24 +689,29 @@ def _(GRAY, LAYOUT, flasks, go, mo, pl, rep):
         title="Replicate deviation from each flask's mean (dotted: ±2 s_p)",
         yaxis_title="V₂₀ − flask mean (mL)",
     )
+    _v = rep["v20_ml"].mean()
     mo.vstack(
         [
-            mo.md(rf"""
-    ## 8. Repeat measurements
-
-    Pooled repeatability **s_p = {_s_p:.4f} mL** ({_dof} degrees of freedom;
-    excluded from the pool: {flasks["pooled_excludes"][0] or "none"}). When
-    replicates are on different days, this mixes fill-to-fill scatter with
-    day-to-day shifts; section 9 separates the two.
-
-    Each flask's variance is compared with the pooled variance by an F-test,
-    as NIST SOP 14 does for its duplicate runs. A small p-value means that flask
-    scatters more than the others, which points to a chipped ground joint, a
-    stopper that does not seat consistently, or a handling error.
-    """),
+            mo.md(
+                f"Pooled repeatability **s_p = {_s_p:.4f} mL** "
+                f"({100 * _s_p / _v:.4f} % RSD; {_dof} degrees of freedom; "
+                f"excluded from the pool: {flasks['pooled_excludes'][0] or 'none'})."
+            ),
             _fig,
         ]
     )
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    **Systematic effects (screening).** Do later replicates, or one operator,
+    read consistently high or low? The test is a one-way ANOVA of deviations from
+    the flask mean (paired t-test when there are only two levels). Deviations
+    within a flask are not independent, so treat p as an indicator, not a formal
+    test. Outlier flasks excluded from the pooled statistics are left out.
+    """)
     return
 
 
@@ -682,12 +726,6 @@ def _(effect_test, flasks, mo, pl, rep):
     mo.vstack(
         [
             mo.md(
-                "**Systematic effects (screening).** Do later replicates, or one "
-                "operator, read consistently high or low? The test is a one-way ANOVA "
-                "of deviations from the flask mean (paired t-test when there are only two "
-                "levels). Deviations within a flask are not "
-                "independent, so treat p as an indicator, not a formal test. "
-                "Outlier flasks excluded from the pooled statistics are left out.\n\n"
                 f"- by replicate number: p = {_by_rep['p_value']:.3f} "
                 f"({_by_rep['test'] or 'not testable'})\n"
                 f"- by operator: p = {_by_op['p_value']:.3f} "
@@ -749,6 +787,18 @@ def _(budget, flasks, np, pl, rep):
     return c_t, fill_dev, fill_dof, sd_cor, sd_raw, slope_cor, slope_raw
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### Filling vs temperature measurement
+
+    How much of the fill-to-fill scatter comes from **filling** (meniscus,
+    stopper seating, bubbles, wiping) and how much from **water-temperature
+    measurement**? Each fill is compared with the mean of its own flask.
+    """)
+    return
+
+
 @app.cell
 def _(
     BLUE,
@@ -769,8 +819,7 @@ def _(
 ):
     if fill_dof < 3:
         _out = mo.md(
-            "### Filling vs temperature measurement\n\nNot enough replicates to "
-            "separate filling from temperature effects."
+            "Not enough replicates to separate filling from temperature effects."
         )
     else:
         _removed = 1 - sd_cor**2 / sd_raw**2
@@ -843,12 +892,7 @@ def _(
         _out = mo.vstack(
             [
                 mo.md(rf"""
-    ### Filling vs temperature measurement
-
-    How much of the fill-to-fill scatter comes from **filling** (meniscus,
-    stopper seating, bubbles, wiping) and how much from **water-temperature
-    measurement**? Each fill is compared with the mean of its own flask
-    ({fill_dof} degrees of freedom):
+    Within-flask deviations, {fill_dof} degrees of freedom:
 
     | | SD per fill | share of raw variance |
     |---|---|---|
@@ -883,7 +927,7 @@ def _(
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
     ## 9. Session effects: process control without a check flask
@@ -914,12 +958,45 @@ def _(mo):
       Type B budget and by instrument calibration.
     * To link a new campaign to an old one, re-fill 2–3 previously calibrated
       flasks and include the old data in the input file.
+
+    The fit also gives the precision of the whole procedure, as relative
+    standard deviations (% RSD) of the mean V₂₀:
+
+    * **repeatability** $s_r$: same day, fill to fill;
+    * **reproducibility** $s_R = \sqrt{s_r^2 + s_s^2}$: a flask calibrated again
+      on another day. It is only as good as the overlap between sessions: with
+      one or two linked sessions per flask it rests on very few day-to-day
+      comparisons.
     """)
     return
 
 
 @app.cell
-def _(BLUE, GRAY, LAYOUT, ORANGE, RED, go, mo, pl, rep, sa):
+def _(np, pl, rep, sa):
+    # precision of the procedure from the session fit, in mL and % RSD
+    if sa is None:
+        repro = None
+    else:
+        # mean over the sessions in the fit (not excluded, not left out)
+        _v = rep.filter(
+            ~pl.col("session_excluded")
+            & ~pl.col("session_key").is_in(sa.dropped_sessions)
+        )["v20_ml"].mean()
+        _s_R = float(np.hypot(sa.s_repeat_ml, sa.s_session_ml))
+        repro = {
+            "v_mean_ml": _v,
+            "s_r_ml": sa.s_repeat_ml,
+            "s_s_ml": sa.s_session_ml,
+            "s_R_ml": _s_R,
+            "rsd_r_pct": 100 * sa.s_repeat_ml / _v,
+            "rsd_s_pct": 100 * sa.s_session_ml / _v,
+            "rsd_R_pct": 100 * _s_R / _v,
+        }
+    return (repro,)
+
+
+@app.cell
+def _(BLUE, GRAY, LAYOUT, ORANGE, RED, go, mo, pl, rep, repro, sa):
     if sa is None:
         _out = mo.callout(
             "Session analysis not possible: it needs at least two sessions linked "
@@ -940,7 +1017,11 @@ def _(BLUE, GRAY, LAYOUT, ORANGE, RED, go, mo, pl, rep, sa):
             _fig.add_scatter(
                 x=_sub["session"],
                 y=_sub["offset_ml"],
-                error_y={"type": "data", "array": 2 * _sub["se_ml"], "thickness": 1.5},
+                error_y={
+                    "type": "data",
+                    "array": 2 * _sub["se_ml"],
+                    "thickness": 1.5,
+                },
                 mode="markers",
                 name=_status,
                 marker={"color": _color, "size": 11, "symbol": _symbol},
@@ -968,11 +1049,17 @@ def _(BLUE, GRAY, LAYOUT, ORANGE, RED, go, mo, pl, rep, sa):
         _out = mo.vstack(
             [
                 mo.md(
-                    f"""
-    | | value |
+                    rf"""
+    | | SD | % RSD |
+    |---|---|---|
+    | repeatability $s_r$ (within session, {sa.dof_repeat} dof) | {repro["s_r_ml"]:.4f} mL | {repro["rsd_r_pct"]:.4f} % |
+    | between-session $s_s$ | {repro["s_s_ml"]:.4f} mL | {repro["rsd_s_pct"]:.4f} % |
+    | **reproducibility** $s_R=\sqrt{{s_r^2+s_s^2}}$ | **{repro["s_R_ml"]:.4f} mL** | **{repro["rsd_R_pct"]:.4f} %** |
+
+    Mean V₂₀ {repro["v_mean_ml"]:.2f} mL.
+
+    | | |
     |---|---|
-    | repeatability $s_r$ (within session) | **{sa.s_repeat_ml:.4f} mL** ({sa.dof_repeat} dof) |
-    | between-session reproducibility $s_s$ | **{sa.s_session_ml:.4f} mL** |
     | test for any session effect | p = {sa.f_p_value:.2g} |
     | sessions left out (not linked) | {", ".join(sa.dropped_sessions) or "none"} |
     """
@@ -998,8 +1085,8 @@ def _(BLUE, GRAY, LAYOUT, ORANGE, RED, go, mo, pl, rep, sa):
     return
 
 
-@app.cell
-def _(flasks, mo):
+@app.cell(hide_code=True)
+def _(flasks, mo, repro):
     _med = flasks["U_expanded_ml"].median()
     _rel = 100 * _med / flasks["v20_mean_ml"].median()
     _share = _rel / 0.1 * 100
@@ -1015,12 +1102,18 @@ def _(flasks, mo):
         "calibrated 0.01 °C probe in the fill water and fill near 20 °C. Adding "
         "replicates reduces only the Type A term."
     )
+    _repro = (
+        f"{repro['s_R_ml']:.4f} mL ({repro['rsd_R_pct']:.4f} % RSD)"
+        if repro is not None
+        else "not estimable (no flask measured in two linked sessions)"
+    )
     mo.md(rf"""
     ## 10. Is it good enough for GO-SHIP oxygen?
 
     | | value |
     |---|---|
     | median U (k=2), all flasks | **{_med:.4f} mL** ({_rel:.4f} %) |
+    | reproducibility $s_R$ (another day) | {_repro} |
     | flasks passing QC | {_n_pass} of {flasks.height} |
     | Langdon (2010): achievable volume uncertainty | ±0.003 mL |
     | GO-SHIP O₂ accuracy target | < 0.1 % |
@@ -1031,19 +1124,25 @@ def _(flasks, mo):
     return
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 11. Subset analysis
+
+    Drop the fills of chosen flasks in chosen sessions (e.g. a day with a
+    suspected fault for only some flasks) and recompute with the settings from
+    section 6. The table compares each flask with the full analysis above.
+    Dropping data is a diagnostic, not a fix: keep the full result unless there
+    is a documented cause.
+    """)
+    return
+
+
 @app.cell
-def _(mo, pl, raw):
+def _(mo, pl, raw, session_expr):
     # `-- --drop "A-01@2026-11-21,A-02@2026-11-21"` preselects groups to drop
     _groups = (
-        raw.select(
-            pl.format(
-                "{}@{}",
-                "flask_id",
-                pl.coalesce(
-                    pl.col("session"), pl.col("datetime_utc").dt.strftime("%Y-%m-%d")
-                ),
-            )
-        )
+        raw.select(pl.format("{}@{}", "flask_id", session_expr))
         .to_series()
         .unique()
         .sort()
@@ -1061,16 +1160,9 @@ def _(mo, pl, raw):
     )
     mo.vstack(
         [
-            mo.md(
-                "## 11. Subset analysis\n\n"
-                "Drop the fills of chosen flasks in chosen sessions (e.g. a day "
-                "with a suspected fault for only some flasks) and recompute with "
-                "the settings from section 6. The table compares each flask with "
-                "the full analysis above. Dropping data is a diagnostic, not a "
-                "fix: keep the full result unless there is a documented cause."
-            ),
             mo.callout(
-                f"--drop groups not in the data: {', '.join(_unknown)}", kind="warn"
+                f"--drop groups not in the data: {', '.join(_unknown)}",
+                kind="warn",
             )
             if _unknown
             else mo.md(""),
@@ -1081,17 +1173,22 @@ def _(mo, pl, raw):
 
 
 @app.cell
-def _(analyze_sessions, calibrate, cfg, drop_groups, flasks, mo, pl, raw, sa):
+def _(
+    analyze_sessions,
+    calibrate,
+    cfg,
+    drop_groups,
+    flasks,
+    mo,
+    pl,
+    raw,
+    sa,
+    session_expr,
+):
     if raw is None or not drop_groups.value:
         _out = mo.md("_Select flask@session groups above to run the subset._")
     else:
-        _key = pl.format(
-            "{}@{}",
-            "flask_id",
-            pl.coalesce(
-                pl.col("session"), pl.col("datetime_utc").dt.strftime("%Y-%m-%d")
-            ),
-        )
+        _key = pl.format("{}@{}", "flask_id", session_expr)
         _sub = raw.filter(~_key.is_in(drop_groups.value))
         _rep_s, _fl_s = calibrate(_sub, cfg)
         _sa_s = analyze_sessions(_rep_s, cfg)
@@ -1122,7 +1219,13 @@ def _(analyze_sessions, calibrate, cfg, drop_groups, flasks, mo, pl, raw, sa):
                 "n_sub",
                 *[
                     pl.col(c).round(4)
-                    for c in ("v20_all", "v20_sub", "delta_ml", "sd_all", "sd_sub")
+                    for c in (
+                        "v20_all",
+                        "v20_sub",
+                        "delta_ml",
+                        "sd_all",
+                        "sd_sub",
+                    )
                 ],
                 pl.col("U_all").round(4),
                 pl.col("U_sub").round(4),
@@ -1182,6 +1285,19 @@ def _(analyze_sessions, calibrate, cfg, drop_groups, flasks, mo, pl, raw, sa):
     return
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 12. Sample temperature error → O₂ error
+
+    The sample temperature $t_s$ recorded at pickling enters the O₂ result twice
+    (section 5): through the glass expansion of the flask, and, when the result
+    is converted to per-kg units, through the seawater density
+    $\rho_{sw}(t_s, S)$.
+    """)
+    return
+
+
 @app.cell
 def _(mo):
     ts_err = mo.ui.slider(0.0, 5.0, step=0.1, value=0.5, label="sample T error, °C")
@@ -1190,18 +1306,7 @@ def _(mo):
     )
     ts_sal = mo.ui.number(0.0, 40.0, step=0.5, value=35.0, label="salinity")
     ts_o2 = mo.ui.number(1.0, 15.0, step=0.5, value=8.0, label="O₂, mg/L")
-    mo.vstack(
-        [
-            mo.md(
-                "## 12. Sample temperature error → O₂ error\n\n"
-                "The sample temperature $t_s$ recorded at pickling enters the O₂ "
-                "result twice (section 5): through the glass expansion of the flask, "
-                "and, when the result is converted to per-kg units, through the "
-                "seawater density $\\rho_{sw}(t_s, S)$."
-            ),
-            mo.hstack([ts_err, ts_pickle, ts_sal, ts_o2], justify="start"),
-        ]
-    )
+    mo.hstack([ts_err, ts_pickle, ts_sal, ts_o2], justify="start")
     return ts_err, ts_o2, ts_pickle, ts_sal
 
 
