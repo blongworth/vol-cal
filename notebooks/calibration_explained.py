@@ -907,6 +907,20 @@ def _(
             line={"color": GRAY, "width": 1.5, "dash": "dash"},
             hoverinfo="skip",
         )
+        # fitted within-flask slopes (regression through the origin, as above)
+        for (_b, _se), _color, _what in [
+            (slope_raw, ORANGE, "raw"),
+            (slope_cor, BLUE, "corrected"),
+        ]:
+            _fig.add_scatter(
+                x=_x,
+                y=_b * _x,
+                mode="lines",
+                name=f"fit, {_what} ({_b:+.4f} ± {_se:.4f} mL/°C)",
+                line={"color": _color, "width": 2},
+                hovertemplate=f"fit, {_what}: {_b:+.4f} ± {_se:.4f} mL/°C"
+                "<extra></extra>",
+            )
         _fig.update_layout(
             **LAYOUT,
             title="Fill-to-fill deviations vs water-temperature deviation (within flask)",
