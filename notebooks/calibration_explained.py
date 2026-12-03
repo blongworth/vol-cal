@@ -158,7 +158,7 @@ def _(cfg, csv_path, key, mo):
     | volume V₂₀ | {key["v_min"]:.2f} – {key["v_max"]:.2f} mL |
     | expanded uncertainty U (k=2), median | **{key["U_ml"]:.4f} mL** ({key["U_rel_pct"]:.4f} %) |
     {_rows}
-    | flasks passing QC (range ≤ {cfg.max_range_ml} mL, U ≤ {cfg.max_expanded_u_ml} mL) | {key["n_pass"]} of {key["n_flasks"]} |
+    | flasks passing QC (DOE SOP 13: {cfg.max_rsd_pct} % RSD) | {key["n_pass"]} of {key["n_flasks"]} |
     | share of the O₂ variance from volume (0.1 % target) | {key["var_share_pct"]:.2f} % |
 
     {_list}
@@ -176,9 +176,20 @@ def _(mo):
     seawater trapped in the flask**. Any error in that volume goes straight into the
     oxygen concentration as a relative error. GO-SHIP (Langdon 2010) gives the
     method's accuracy as **< 0.1 %** (about ±0.3 µmol kg⁻¹) and says the flask volume
-    can be known to **±0.003 mL** (0.0024 %) with a 0.001 g balance. To keep volume
-    a small part of the O₂ error budget, we aim for an expanded uncertainty
-    U(k=2) ≤ 0.010 mL (0.008 %).
+    can be known to **±0.003 mL** (0.0024 %) with a 0.001 g balance. Langdon cites
+    **DOE SOP 13** (Dickson et al. 2007) for the method, and SOP 13 itself claims
+    only a reproducibility "better than 0.01 % (1 relative standard deviation)",
+    about 0.014 mL for a 140 mL flask: five times looser. No basis is given for
+    ±0.003 mL, and a 0.1 °C water-temperature error alone is worth that much, so
+    QC here uses the SOP 13 figure:
+
+    * **range**: the replicate range must be within the 95 % critical range for
+      n fills at 0.01 % RSD, $f(n)\,s$ with $f$ = 2.77, 3.31, 3.63, 3.86 for
+      n = 2–5 (ISO 5725-6); 0.039 mL for two fills of a 140 mL flask;
+    * **U**: the expanded uncertainty must be within $k \times 0.01\,\%$ of the
+      volume, 0.028 mL at 140 mL;
+    * **F-test**: the flask's replicate SD must not exceed the pooled SD
+      (p < 0.01).
 
     The volume is found by weighing the water the flask holds, following
     **NIST SOP 14** (*Gravimetric calibration of volumetric ware using an electronic
@@ -289,16 +300,22 @@ def _(mo, raw, session_expr):
     air_method = mo.ui.dropdown(
         ["cipm2007", "jones"], value="cipm2007", label="air density"
     )
-    max_range = mo.ui.number(
-        0.002, 0.05, step=0.001, value=0.010, label="QC max range (mL)"
+    max_rsd = mo.ui.number(
+        0.002, 0.05, step=0.001, value=0.01, label="QC spec (% RSD, SOP 13: 0.01)"
     )
     _sessions = (
         sorted(raw.select(session_expr).to_series().drop_nulls().unique())
         if raw is not None
         else []
     )
-    exclude = mo.ui.multiselect(_sessions, label="exclude sessions")
     _args = mo.cli_args()
+    # `-- --exclude "2026-11-21,2026-11-22"` preselects sessions to exclude
+    _excl = [x.strip() for x in (_args.get("exclude") or "").split(",") if x.strip()]
+    exclude = mo.ui.multiselect(
+        _sessions,
+        value=[x for x in _excl if x in _sessions],
+        label="exclude sessions",
+    )
     u_tw = mo.ui.number(
         0.01,
         1.0,
@@ -322,11 +339,11 @@ def _(mo, raw, session_expr):
     )
     mo.vstack(
         [
-            mo.hstack([air_sat, air_method, max_range, exclude], justify="start"),
+            mo.hstack([air_sat, air_method, max_rsd, exclude], justify="start"),
             mo.hstack([u_tw, u_p, u_rh], justify="start"),
         ]
     )
-    return air_method, air_sat, exclude, max_range, u_p, u_rh, u_tw
+    return air_method, air_sat, exclude, max_rsd, u_p, u_rh, u_tw
 
 
 @app.cell
@@ -338,7 +355,7 @@ def _(
     analyze_sessions,
     calibrate,
     exclude,
-    max_range,
+    max_rsd,
     raw,
     u_p,
     u_rh,
@@ -348,7 +365,7 @@ def _(
         typeb=TypeB(t_water_c=u_tw.value, p_air_hpa=u_p.value, rh_pct=u_rh.value),
         air_saturated=air_sat.value,
         air_method=air_method.value,
-        max_range_ml=max_range.value,
+        max_rsd_pct=max_rsd.value,
         exclude_sessions=tuple(exclude.value),
     )
     rep, flasks = calibrate(raw, cfg) if raw is not None else (None, None)
@@ -366,9 +383,13 @@ def _(cfg, flasks, pl, raw, repro, sa, session_expr):
         _u_b2 = flasks["u_typeB_ml"] ** 2
         _U = float(flasks["U_expanded_ml"].median())
         _rel = 100 * _U / float(flasks["v20_mean_ml"].median())
-        _days = raw.select(session_expr).to_series().drop_nulls().unique().sort()
+        # count only the fills used: excluded sessions are listed separately
+        _used = raw.filter(
+            ~session_expr.is_in(list(cfg.exclude_sessions)).fill_null(False)
+        )
+        _days = _used.select(session_expr).to_series().drop_nulls().unique().sort()
         key = {
-            "n_fills": raw.height,
+            "n_fills": _used.height,
             "n_flasks": flasks.height,
             "days": _days.to_list(),
             "v_min": float(flasks["v20_mean_ml"].min()),
@@ -587,7 +608,9 @@ def _(mo):
     ### 4.1 Flask volumes
 
     This is the table written to `*_flasks.csv` (import it into Google Sheets as
-    the results tab). Flagged flasks should be re-dried and re-measured.
+    the results tab). `range_limit_ml` and `U_limit_ml` are each flask's QC
+    limits at the SOP 13 spec (section 1). Flagged flasks should be re-dried and
+    re-measured.
     """)
     return
 
@@ -602,12 +625,14 @@ def _(flasks, mo, pl):
             pl.col("v20_mean_ml").round(4),
             pl.col("sd_ml").round(4),
             pl.col("range_ml").round(4),
+            pl.col("range_limit_ml").round(4),
             pl.col("u_repeat_ml").round(4),
             pl.col("u_session_ml").round(4),
             pl.col("u_typeA_ml").round(4),
             pl.col("u_typeB_ml").round(4),
             pl.col("U_expanded_ml").round(4),
             pl.col("U_expanded_pct").round(4),
+            pl.col("U_limit_ml").round(4),
             "qc_flags",
             "session_notes",
         )
@@ -1354,7 +1379,7 @@ def _(BLUE, GRAY, LAYOUT, ORANGE, RED, go, mo, pl, rep, repro, sa):
 
 
 @app.cell(hide_code=True)
-def _(key, mo):
+def _(cfg, key, mo):
     _repro = (
         f"{key['repro']['s_R_ml']:.4f} mL ({key['repro']['rsd_R_pct']:.4f} % RSD)"
         if key["repro"] is not None
@@ -1378,7 +1403,8 @@ def _(key, mo):
     | median U (k=2), all flasks | **{key["U_ml"]:.4f} mL** ({key["U_rel_pct"]:.4f} %) |
     | reproducibility $s_R$ (another day) | {_repro} |
     | flasks passing QC | {key["n_pass"]} of {key["n_flasks"]} |
-    | Langdon (2010): achievable volume uncertainty | ±0.003 mL |
+    | DOE SOP 13 (Dickson et al. 2007): reproducibility (QC spec) | {cfg.max_rsd_pct} % RSD, U ≤ {cfg.coverage_k * cfg.max_rsd_pct:.2f} % |
+    | Langdon (2010): achievable volume uncertainty | ±0.003 mL (no basis given) |
     | GO-SHIP O₂ accuracy target | < 0.1 % |
     | **share of the O₂ variance from volume**, $(U_\text{{rel}}/0.1\,\%)^2$ | **{key["var_share_pct"]:.2f} %** |
     | budget left for all other O₂ terms, $\sqrt{{0.1^2 - U_\text{{rel}}^2}}$ | {key["left_pct"]:.4f} % |
@@ -1704,6 +1730,9 @@ def _(mo):
     mo.md(r"""
     ## References
 
+    * Dickson, A. G., Sabine, C. L. and Christian, J. R. (eds.) (2007). SOP 13:
+      Gravimetric calibration of volume contained using water. *Guide to Best
+      Practices for Ocean CO₂ Measurements*, PICES Special Publication 3.
     * Jones, F. E. (1978). The air density equation and the transfer of the mass
       unit. *J. Res. Natl. Bur. Stand.* 83, 419–428.
     * Langdon, C. (2010). Determination of dissolved oxygen in seawater by Winkler
