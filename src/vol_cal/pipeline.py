@@ -1,9 +1,11 @@
 """Compute per-replicate volumes and per-flask summaries with QC."""
 
 from dataclasses import dataclass, field
+from functools import cache
 
 import numpy as np
 import polars as pl
+from scipy import stats
 
 from vol_cal.density import air_density, water_density
 from vol_cal.uncertainty import (
@@ -30,8 +32,14 @@ class Config:
     air_saturated: bool = True
     air_method: str = "cipm2007"
     coverage_k: float = 2.0
-    max_range_ml: float = 0.010  # QC: replicate range limit
-    max_expanded_u_ml: float = 0.010  # QC: expanded uncertainty limit
+    # QC spec: DOE SOP 13 (Dickson et al. 2007) gravimetric calibration is
+    # "capable of achieving a reproducibility of better than 0.01 % (1 RSD)".
+    # A flask fails if its replicate range exceeds the 95 % critical range for
+    # n fills at that SD, or if U = k * u_c exceeds k * 0.01 % of its volume.
+    max_rsd_pct: float = 0.01
+    # absolute overrides of those two limits, mL (None: use max_rsd_pct)
+    max_range_ml: float | None = None
+    max_expanded_u_ml: float | None = None
     f_test_alpha: float = 0.01  # ~1 false flag per 100 good flasks
     # Range-failing flasks are left out of pooled statistics only while they
     # are a minority; above this fraction the scatter is the process itself.
@@ -91,12 +99,42 @@ def range_outliers(rep: pl.DataFrame, cfg: Config = Config()) -> list[str]:
     return failing if len(failing) <= cfg.max_outlier_fraction * n else []
 
 
+@cache
+def critical_range_factor(n: int, p: float = 0.95) -> float:
+    """f(n): the range of n normal values exceeds f(n)*sigma with prob 1-p.
+
+    Studentized range quantile with infinite dof (ISO 5725-6): 2.77 for n=2,
+    3.31 for n=3, 3.63 for n=4, 3.86 for n=5.
+    """
+    return float(stats.studentized_range.ppf(p, n, np.inf)) if n >= 2 else np.nan
+
+
+def range_limit_ml(v_ml: float, n: int, cfg: Config = Config()) -> float:
+    """Largest acceptable replicate range for n fills of a flask of v_ml."""
+    if cfg.max_range_ml is not None:
+        return cfg.max_range_ml
+    return critical_range_factor(n) * cfg.max_rsd_pct / 100 * v_ml
+
+
+def u_limit_ml(v_ml: float, cfg: Config = Config()) -> float:
+    """Largest acceptable expanded uncertainty U for a flask of v_ml."""
+    if cfg.max_expanded_u_ml is not None:
+        return cfg.max_expanded_u_ml
+    return cfg.coverage_k * cfg.max_rsd_pct / 100 * v_ml
+
+
 def range_failures(rep: pl.DataFrame, cfg: Config = Config()) -> list[str]:
-    """Flasks whose replicate range exceeds ``cfg.max_range_ml``."""
+    """Flasks whose replicate range exceeds their limit (see range_limit_ml)."""
     ranges = rep.group_by("flask_id").agg(
-        r=pl.col("v20_ml").max() - pl.col("v20_ml").min()
+        r=pl.col("v20_ml").max() - pl.col("v20_ml").min(),
+        v=pl.col("v20_ml").mean(),
+        n=pl.len(),
     )
-    return sorted(ranges.filter(pl.col("r") > cfg.max_range_ml)["flask_id"].to_list())
+    return sorted(
+        r["flask_id"]
+        for r in ranges.iter_rows(named=True)
+        if r["n"] >= 2 and r["r"] > range_limit_ml(r["v"], r["n"], cfg)
+    )
 
 
 def analyze_sessions(
@@ -170,13 +208,15 @@ def summarize_flasks(rep: pl.DataFrame, cfg: Config = Config()) -> pl.DataFrame:
         u_a = float(np.hypot(u_rep, u_ses)) if np.isfinite(u_ses) else u_rep
         u_c = float(np.hypot(u_a, u_b)) if np.isfinite(u_a) else np.nan
         p_f = f_test_p(r["sd_ml"] or np.nan, r["n"], s_p, dof_p)
+        r_lim = range_limit_ml(r["v20_mean_ml"], r["n"], cfg)
+        u_lim = u_limit_ml(r["v20_mean_ml"], cfg)
         flags = []
         if r["n"] < 2:
             flags.append("needs replicate")
-        if r["range_ml"] is not None and r["range_ml"] > cfg.max_range_ml:
-            flags.append(f"range>{cfg.max_range_ml} mL")
-        if np.isfinite(u_c) and cfg.coverage_k * u_c > cfg.max_expanded_u_ml:
-            flags.append(f"U>{cfg.max_expanded_u_ml} mL")
+        if r["n"] >= 2 and r["range_ml"] > r_lim:
+            flags.append(f"range>{r_lim:.4f} mL")
+        if np.isfinite(u_c) and cfg.coverage_k * u_c > u_lim:
+            flags.append(f"U>{u_lim:.4f} mL")
         if np.isfinite(p_f) and p_f < cfg.f_test_alpha:
             flags.append("F-test: excess variance")
         rows.append(
@@ -189,6 +229,8 @@ def summarize_flasks(rep: pl.DataFrame, cfg: Config = Config()) -> pl.DataFrame:
                 "U_expanded_ml": cfg.coverage_k * u_c,
                 "coverage_k": cfg.coverage_k,
                 "f_test_p_value": p_f,
+                "range_limit_ml": r_lim if r["n"] >= 2 else None,
+                "U_limit_ml": u_lim,
                 "qc_pass": not flags,
                 "qc_flags": "; ".join(flags),
                 # not a QC failure: surfaced for investigation

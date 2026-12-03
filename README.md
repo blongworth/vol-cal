@@ -3,7 +3,7 @@
 Gravimetric calibration of 125 mL glass-stoppered Winkler oxygen flasks.
 
 - **Method:** NIST SOP 14 (NISTIR 7383-2019), "to contain", Option A, with buoyancy from NIST SOP 2 (CIPM-2007 air density) and Tanaka (2001) water density. Volumes are reported at 20 °C.
-- **Precision target:** GO-SHIP / Langdon (2010). O₂ accuracy is < 0.1 %, and flask volumes are achievable to ±0.003 mL. By default a flask is flagged if its replicate range or its expanded uncertainty U (k=2) is > 0.010 mL (0.008 %).
+- **QC spec:** DOE SOP 13 (Dickson et al. 2007), the method GO-SHIP (Langdon 2010) cites, claims a reproducibility better than 0.01 % (1 RSD). A flask is flagged if its replicate range exceeds the 95 % critical range for n fills at that SD (2.77 × 0.01 % of V for n = 2, 3.86 × for n = 5; 0.039 mL for two fills of a 140 mL flask), if U (k=2) > 2 × 0.01 % of V (0.028 mL at 140 mL), or if it fails the F-test. Langdon's ±0.003 mL (0.002 %) is five times tighter than SOP 13 and has no stated basis; `--max-range`/`--max-u` set absolute limits in mL instead.
 
 ```
 V_20 = (m_full − m_empty) · k_bal · (1 − ρ_a/ρ_s) / (ρ_w − ρ_a) · [1 − α (t_w − 20)]
@@ -164,13 +164,14 @@ This writes:
   - mean V₂₀, SD, range
   - u_A = √(s_r²/n + s_s²/k) for n fills over k sessions; u_B (GUM propagation); u_c and U (k=2)
   - F-test p-value against the pooled variance
+  - `range_limit_ml`, `U_limit_ml`: the flask's QC limits
   - `qc_pass` / `qc_flags`
   - `session_notes`: out-of-control sessions the flask was measured in (not a QC failure)
 - `out/<name>_sessions.csv` and `.parquet`: per-session offset, SE, z and status.
 
 Import `*_flasks.csv` into Google Sheets as the results tab (File → Import → Insert new sheet). The CSV is rounded for readability; the Parquet files keep full precision.
 
-Options: `--alpha`, `--air-method jones`, `--air-free-water`, `--max-range`, `--max-u`, `--exclude-session SESSION` (repeatable), `--net-mass-range LO HI`, `--typeb NAME=U` (repeatable), `--no-parquet`.
+Options: `--alpha`, `--air-method jones`, `--air-free-water`, `--max-rsd PCT` (default 0.01), `--max-range`, `--max-u`, `--exclude-session SESSION` (repeatable), `--net-mass-range LO HI`, `--typeb NAME=U` (repeatable), `--no-parquet`.
 
 Raise the Type B uncertainty of any reading that was not measured at the balance. For example, with pressure from a nearby weather station and an assumed lab humidity, use `--typeb p_air_hpa=2 --typeb rh_pct=10`.
 

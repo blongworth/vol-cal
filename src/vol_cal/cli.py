@@ -15,7 +15,7 @@ from vol_cal.io import (
     template,
     write_outputs,
 )
-from vol_cal.pipeline import Config, analyze_sessions, calibrate
+from vol_cal.pipeline import Config, analyze_sessions, calibrate, range_failures
 from vol_cal.uncertainty import TypeB
 
 
@@ -35,6 +35,7 @@ def _compute(a: argparse.Namespace) -> int:
         alpha_default=a.alpha,
         air_saturated=not a.air_free_water,
         air_method=a.air_method,
+        max_rsd_pct=a.max_rsd,
         max_range_ml=a.max_range,
         max_expanded_u_ml=a.max_u,
         exclude_sessions=tuple(a.exclude_session),
@@ -68,7 +69,7 @@ def _compute(a: argparse.Namespace) -> int:
         f"pooled repeatability s_p = {s_p:.4f} mL (dof {dof}; "
         f"excluded: {excl or 'none'})"
     )
-    n_range = flasks.filter(pl.col("range_ml") > cfg.max_range_ml).height
+    n_range = len(range_failures(rep.filter(~pl.col("session_excluded")), cfg))
     if n_range and not excl:
         print(
             f"WARNING: {n_range} of {flasks.height} flasks exceed the replicate range "
@@ -474,8 +475,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="use air-free water density (default: air-saturated)",
     )
-    c.add_argument("--max-range", type=float, default=0.010, help="QC limit, mL")
-    c.add_argument("--max-u", type=float, default=0.010, help="QC limit on U, mL")
+    c.add_argument(
+        "--max-rsd",
+        type=float,
+        default=0.01,
+        help="QC spec, %% RSD (DOE SOP 13: 0.01); sets the range and U limits",
+    )
+    c.add_argument("--max-range", type=float, help="absolute range limit, mL")
+    c.add_argument("--max-u", type=float, help="absolute limit on U, mL")
     c.add_argument("--max-water-air-dt", type=float, default=1.0, help="degC")
     c.add_argument(
         "--net-mass-range",

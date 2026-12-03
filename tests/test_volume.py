@@ -64,7 +64,8 @@ def _frame(full_masses, fid="F1"):
 def test_qc_flags():
     good = _frame([224.610, 224.612, 224.611], "GOOD")
     more = [_frame([224.610, 224.612, 224.611], f"G{i}") for i in range(3)]
-    bad = _frame([224.610, 224.630, 224.611], "BAD")
+    # range 0.090 mL > 3.31 * 0.01 % * 224.6 mL = 0.074 mL (n=3, SOP 13 spec)
+    bad = _frame([224.610, 224.700, 224.611], "BAD")
     single = _frame([224.610], "ONE")
     # BAD is 1 of 6 flasks: a minority, so it is excluded from the pool
     _rep, fl = calibrate(pl.concat([good, *more, bad, single]), Config())
@@ -75,6 +76,17 @@ def test_qc_flags():
     # BAD excluded from pooled repeatability
     assert fl["pooled_excludes"][0] == "BAD"
     assert fl["pooled_sd_ml"][0] == pytest.approx(0.001 * 1.003, rel=1e-2)
+
+
+def test_qc_limits_scale_with_volume_and_n():
+    from vol_cal.pipeline import range_limit_ml, u_limit_ml
+
+    # SOP 13: 0.01 % RSD -> sigma 0.014 mL at 140 mL
+    assert range_limit_ml(140.0, 2) == pytest.approx(2.772 * 0.014, rel=1e-3)
+    assert range_limit_ml(140.0, 5) == pytest.approx(3.858 * 0.014, rel=1e-3)
+    assert u_limit_ml(140.0) == pytest.approx(0.028)
+    cfg = Config(max_range_ml=0.010, max_expanded_u_ml=0.010)
+    assert range_limit_ml(140.0, 2, cfg) == u_limit_ml(140.0, cfg) == 0.010
 
 
 def test_check_weight_scales_mass():
@@ -90,7 +102,7 @@ def test_check_weight_scales_mass():
 
 def test_widespread_scatter_is_pooled_not_excluded():
     good = _frame([224.610, 224.611], "G1")
-    bads = [_frame([224.610, 224.640], f"B{i}") for i in range(3)]
+    bads = [_frame([224.610, 224.700], f"B{i}") for i in range(3)]
     _, fl = calibrate(pl.concat([good, *bads]), Config())
     # 3 of 4 flasks fail range: too many to call outliers, so pool everything
     assert fl["pooled_excludes"][0] == ""
