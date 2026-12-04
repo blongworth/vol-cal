@@ -12,3 +12,6 @@ wheels/
 # Outputs
 out/
 __marimo__/
+
+
+.DS_Store
