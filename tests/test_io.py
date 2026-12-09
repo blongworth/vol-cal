@@ -70,10 +70,18 @@ def test_skips_unfilled_template_rows(tmp_path):
     assert any("skipped 2 row(s) with no readings" in i.message for i in issues)
 
 
+def test_skips_tared_rows_not_filled_yet(tmp_path):
+    p = tmp_path / "in.csv"
+    p.write_text(GOOD + "F2,1,,100.0,,,,,\nF2,2,,100.0,,,,,\n")
+    df, issues = read_input(p)
+    assert df.height == 2
+    assert any("skipped 2 tared row(s) not filled yet" in i.message for i in issues)
+
+
 def test_partly_filled_row_is_still_an_error(tmp_path):
     p = tmp_path / "in.csv"
-    p.write_text(GOOD + "F2,1,C,100.0,,,,,\n")
-    with pytest.raises(ValidationError, match="missing m_full_g"):
+    p.write_text(GOOD + "F2,1,C,100.0,224.6,,,,\n")
+    with pytest.raises(ValidationError, match="missing t_water_c"):
         read_input(p)
 
 

@@ -42,7 +42,7 @@ Each row is one replicate. Get a sheet pre-filled with flask IDs and replicate n
 uv run vol-cal template my_batch.csv --flasks A-01 A-02 A-03 --replicates 3
 ```
 
-`templates/cgsn_flask_cal_template.csv` is one for the CGSN flasks. Rows with only an ID and replicate are skipped by `compute` with a warning, so a partly filled sheet can be computed at any time. A row that is only half filled in is still an error. You can also paste this header into row 1 of a Google Sheet:
+`templates/cgsn_flask_cal_template.csv` is one for the CGSN flasks. Rows with only an ID and replicate are skipped by `compute` with a warning, so a partly filled sheet can be computed at any time. Rows with a tare (`m_empty_g`) but no fill yet are skipped the same way, so all replicates can be tared on day 1 and filled on later days. A row that is only half filled in otherwise (e.g. `m_full_g` without `t_water_c`) is still an error. You can also paste this header into row 1 of a Google Sheet:
 
 ```
 flask_id,replicate,session,datetime_utc,operator,balance_id,m_empty_g,m_full_g,t_water_c,t_air_c,p_air_hpa,rh_pct,check_mass_cert_g,check_mass_reading_g,alpha_per_c,notes

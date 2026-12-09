@@ -60,6 +60,9 @@ FLOAT_COLS = [
     "alpha_per_c",
 ]
 _ID_COLS = ("flask_id", "replicate", "session")
+# Written when a flask is filled (capture --stage full); a row with a tare but
+# none of these is a replicate not filled yet (rolling schedule).
+_FILL_COLS = ("m_full_g", "t_water_c", "t_air_c", "p_air_hpa", "rh_pct", "datetime_utc")
 STRING_COLS = ["flask_id", "session", "operator", "balance_id", "notes"]
 
 # Plausibility limits: (column, low, high, message)
@@ -184,6 +187,23 @@ def read_input(
                 None,
                 f"skipped {pending.height} row(s) with no readings yet "
                 f"(e.g. {pending['flask_id'][0]} replicate {pending['replicate'][0]})",
+            )
+        )
+    # Tared but not filled yet: the dry weighing is done on day 1 for every
+    # replicate, the fills on later days.
+    fill_cols = [c for c in _FILL_COLS if c in raw.columns]
+    tared = pl.col("m_empty_g").is_not_null() & pl.all_horizontal(
+        pl.col(fill_cols).is_null()
+    )
+    unfilled = raw.filter(tared)
+    raw = raw.filter(~tared)
+    if unfilled.height:
+        issues.append(
+            Issue(
+                "warning",
+                None,
+                f"skipped {unfilled.height} tared row(s) not filled yet "
+                f"(e.g. {unfilled['flask_id'][0]} replicate {unfilled['replicate'][0]})",
             )
         )
     unknown = [c for c in data_cols if c not in COLUMNS]
