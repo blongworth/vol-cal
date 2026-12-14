@@ -4,6 +4,7 @@ import pytest
 from vol_cal.density import (
     air_density_cipm2007,
     air_density_jones,
+    seawater_density_eos80,
     water_density,
     water_density_tanaka,
 )
@@ -42,3 +43,12 @@ def test_jones_agrees_with_cipm(t, p, rh):
 
 def test_humidity_lowers_air_density():
     assert air_density_cipm2007(20, 1013.25, 80) < air_density_cipm2007(20, 1013.25, 20)
+
+
+@pytest.mark.parametrize(
+    ("t", "s", "rho"),
+    [(5.0, 0.0, 999.96675), (5.0, 35.0, 1027.67547), (25.0, 35.0, 1023.34306)],
+)
+def test_eos80_unesco_check_values(t, s, rho):
+    # UNESCO (1983) Tech. Pap. Mar. Sci. 44 check values at p = 0
+    assert seawater_density_eos80(t, s) == pytest.approx(rho, abs=1e-5)

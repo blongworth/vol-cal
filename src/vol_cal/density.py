@@ -8,6 +8,8 @@ References
 - NIST GLP 10 (NISTIR 7383-2019): Tanaka coefficients and air-saturation correction.
 - Picard, A. et al. (2008) Metrologia 45, 149-155: CIPM-2007 air density.
 - NIST SOP 2 (NISTIR 6969, 2019): Option A (Jones 1978) and Option B (CIPM-2007).
+- Millero, F. J. and Poisson, A. (1981) Deep-Sea Res. 28A, 625-629: seawater
+  density at 1 atm (UNESCO EOS-80), used when converting O2 results to per kg.
 """
 
 import numpy as np
@@ -121,3 +123,30 @@ def air_density(t_c, p_hpa, rh_pct, method: str = "cipm2007"):
     if method == "jones":
         return air_density_jones(t_c, p_hpa, rh_pct)
     raise ValueError(f"unknown air density method: {method!r}")
+
+
+def seawater_density_eos80(t_c, s_psu):
+    """Density of seawater at 1 atm [kg m-3], UNESCO EOS-80 (Millero & Poisson 1981).
+
+    ``t_c`` in degC (IPTS-68 in the original; the difference is negligible here),
+    ``s_psu`` practical salinity.
+    """
+    t = np.asarray(t_c, dtype=float)
+    s = np.asarray(s_psu, dtype=float)
+    rho_smow = (
+        999.842594
+        + 6.793952e-2 * t
+        - 9.095290e-3 * t**2
+        + 1.001685e-4 * t**3
+        - 1.120083e-6 * t**4
+        + 6.536332e-9 * t**5
+    )
+    a = (
+        8.24493e-1
+        - 4.0899e-3 * t
+        + 7.6438e-5 * t**2
+        - 8.2467e-7 * t**3
+        + 5.3875e-9 * t**4
+    )
+    b = -5.72466e-3 + 1.0227e-4 * t - 1.6546e-6 * t**2
+    return rho_smow + a * s + b * s**1.5 + 4.8314e-4 * s**2

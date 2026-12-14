@@ -15,6 +15,7 @@ def _():
         air_density_cipm2007,
         air_density_jones,
         air_saturation_correction,
+        seawater_density_eos80,
         water_density,
         water_density_tanaka,
     )
@@ -36,6 +37,10 @@ def _():
     )
 
     BLUE, ORANGE, GRAY, RED = "#2a78d6", "#eb6834", "#8a8a85", "#c62828"
+    # Winkler O2: Carpenter's (1965) accuracy as quoted by Langdon (2010), %, and
+    # the reagent volume (MnCl2 + NaI/NaOH) that displaces sample, mL
+    O2_TARGET_PCT = 0.1
+    REAGENT_ML = 2.0
     LAYOUT = {
         "template": "plotly_white",
         "height": 380,
@@ -48,7 +53,9 @@ def _():
         Config,
         GRAY,
         LAYOUT,
+        O2_TARGET_PCT,
         ORANGE,
+        REAGENT_ML,
         RED,
         RHO_S_DEFAULT,
         TypeB,
@@ -66,6 +73,7 @@ def _():
         np,
         pl,
         read_input,
+        seawater_density_eos80,
         sensitivity_budget,
         summarize_issues,
         volume_20,
@@ -83,7 +91,7 @@ def _(mo):
 
     Flask volumes for dissolved-oxygen analysis, calibrated by weighing water
     (NIST SOP 14), with a full uncertainty budget, process control without a
-    check flask, and a comparison with the GO-SHIP accuracy target.
+    check flask, and the volume's share of the O₂ error.
     """)
     return
 
@@ -139,6 +147,8 @@ def _(cfg, csv_path, key, mo):
         if key["excluded"]:
             _findings.append(f"Excluded by the settings: {', '.join(key['excluded'])}.")
         _list = "\n    ".join(f"* {f}" for f in _findings)
+        _o2 = key["o2"]
+        _of = " of passing flasks" if _o2["passing_only"] else ""
         _d = key["days"]
         _when = (
             f"on {len(_d)} days, {_d[0]} to {_d[-1]}"
@@ -156,10 +166,10 @@ def _(cfg, csv_path, key, mo):
     | | result |
     |---|---|
     | volume V₂₀ | {key["v_min"]:.2f} – {key["v_max"]:.2f} mL |
-    | expanded uncertainty U (k=2), median | **{key["U_ml"]:.4f} mL** ({key["U_rel_pct"]:.4f} %) |
+    | expanded uncertainty U (k=2), median{_of} | **{key["U_ml"]:.4f} mL** ({key["U_rel_pct"]:.4f} %) |
     {_rows}
     | flasks passing QC (DOE SOP 13: {cfg.max_rsd_pct} % RSD) | {key["n_pass"]} of {key["n_flasks"]} |
-    | share of the O₂ variance from volume (0.1 % target) | {key["var_share_pct"]:.2f} % |
+    | volume's share of the O₂ error budget, worst flask (section 7) | {_o2["share_sd_max"]:.1f}–{_o2["share_k_max"]:.1f} % |
 
     {_list}
     """)
@@ -174,9 +184,10 @@ def _(mo):
 
     In the Winkler method, the moles of O₂ titrated are divided by the **volume of
     seawater trapped in the flask**. Any error in that volume goes straight into the
-    oxygen concentration as a relative error. GO-SHIP (Langdon 2010) gives the
-    method's accuracy as **< 0.1 %** (about ±0.3 µmol kg⁻¹) and says the flask volume
-    can be known to **±0.003 mL** (0.0024 %) with a 0.001 g balance. Langdon cites
+    oxygen concentration as a relative error. Langdon (2010), in the GO-SHIP
+    manual, quotes Carpenter's (1965) estimate of the method's accuracy, **< 0.1 %**
+    (about ±0.3 µmol kg⁻¹), and says the flask volume can be known to
+    **±0.003 mL** (0.0024 %) with a 0.001 g balance. Langdon cites
     **DOE SOP 13** (Dickson et al. 2007) for the method, and SOP 13 itself claims
     only a reproducibility "better than 0.01 % (1 relative standard deviation)",
     about 0.014 mL for a 140 mL flask: five times looser. No basis is given for
@@ -199,11 +210,14 @@ def _(mo):
     2. Fill with DI water at room temperature (measure $t_w$), seat the stopper,
        wipe dry, and weigh → $m_F$
     3. Record the air temperature, pressure and RH for the buoyancy correction.
-    4. Repeat on another day, after re-drying (at least 2, preferably 3 replicates).
+    4. Refill on other days, one fill per flask per day (at least 2, preferably
+       3 days). The flask does not need re-drying: the dry mass holds to about
+       1 mg from day to day, so $m_E$ is weighed once and a wet flask is simply
+       refilled. Re-weigh it dry at the end as a check on the tare.
 
     Section 2 loads the data and sets the analysis options, section 3 derives the
     volume, section 4 gives the results, and sections 5–7 the uncertainty, the
-    process control and the comparison with the GO-SHIP target. Section 8 covers
+    process control and the volume's share of the O₂ error. Section 8 covers
     using the volumes in the O₂ calculation.
     """)
     return
@@ -374,15 +388,40 @@ def _(
 
 
 @app.cell
-def _(cfg, flasks, pl, raw, repro, sa, session_expr):
+def _(O2_TARGET_PCT, cfg, flasks, pl, raw, repro, sa, session_expr):
     # headline numbers, shared by the summary and section 7
     if flasks is None:
         key = None
     else:
         _u_a2 = flasks["u_typeA_ml"] ** 2
         _u_b2 = flasks["u_typeB_ml"] ** 2
-        _U = float(flasks["U_expanded_ml"].median())
-        _rel = 100 * _U / float(flasks["v20_mean_ml"].median())
+        # results to quote: flasks passing QC (all, if none pass yet)
+        _ok = flasks.filter(pl.col("qc_pass"))
+        _use = _ok if _ok.height else flasks
+        # Volume term in one O2 result, standard uncertainty in % of V: the
+        # flask's calibration (fixed for that flask) plus the scatter of trapping
+        # a sample (new on every fill: s_R, or pooled s_p without session analysis)
+        _s_fill = (
+            repro["s_R_ml"] if repro is not None else float(flasks["pooled_sd_ml"][0])
+        )
+        _v = _use["v20_mean_ml"]
+        _u_cal = _use["U_expanded_ml"] / cfg.coverage_k
+        _u_vol = 100 * (_u_cal**2 + _s_fill**2).sqrt() / _v
+        _k, _T = cfg.coverage_k, O2_TARGET_PCT
+        o2 = {
+            "n": _use.height,
+            "passing_only": _ok.height > 0,
+            "u_cal_pct": float((100 * _u_cal / _v).median()),
+            "s_fill_pct": float((100 * _s_fill / _v).median()),
+            "u_med_pct": float(_u_vol.median()),
+            "u_max_pct": float(_u_vol.max()),
+            # share of the O2 variance, reading the target as an expanded
+            # (k=2) accuracy, or as one standard deviation
+            "share_k_med": 100 * (_k * float(_u_vol.median()) / _T) ** 2,
+            "share_k_max": 100 * (_k * float(_u_vol.max()) / _T) ** 2,
+            "share_sd_med": 100 * (float(_u_vol.median()) / _T) ** 2,
+            "share_sd_max": 100 * (float(_u_vol.max()) / _T) ** 2,
+        }
         # count only the fills used: excluded sessions are listed separately
         _used = raw.filter(
             ~session_expr.is_in(list(cfg.exclude_sessions)).fill_null(False)
@@ -394,13 +433,9 @@ def _(cfg, flasks, pl, raw, repro, sa, session_expr):
             "days": _days.to_list(),
             "v_min": float(flasks["v20_mean_ml"].min()),
             "v_max": float(flasks["v20_mean_ml"].max()),
-            "U_ml": _U,
-            "U_rel_pct": _rel,
-            # uncertainties add in quadrature: volume's share of the O2 variance
-            # is (U_rel / 0.1 %)^2; the linear ratio is the all-aligned worst case
-            "ratio": _rel / 0.1,
-            "var_share_pct": 100 * (_rel / 0.1) ** 2,
-            "left_pct": (0.1**2 - _rel**2) ** 0.5 if _rel < 0.1 else 0.0,
+            "U_ml": float(_use["U_expanded_ml"].median()),
+            "U_rel_pct": float(_use["U_expanded_pct"].median()),
+            "o2": o2,
             "n_pass": int(flasks["qc_pass"].sum()),
             "s_p_ml": float(flasks["pooled_sd_ml"][0]),
             "u_b_ml": float(flasks["u_typeB_ml"].median()),
@@ -1031,13 +1066,20 @@ def _(effect_test, flasks, mo, pl, rep):
 def _(mo):
     mo.md(r"""
     ### 5.5 Type B budget (typical flask)
+
+    Evaluated at the fill closest to the median V₂₀. The budget hardly changes
+    between flasks: the sensitivities scale with the volume.
     """)
     return
 
 
 @app.cell
-def _(BLUE, LAYOUT, cfg, go, mo, rep, sensitivity_budget):
-    _r = rep.row(0, named=True)
+def _(BLUE, LAYOUT, cfg, go, mo, pl, rep, sensitivity_budget):
+    # a typical fill: the one closest to the median V20 among the fills in use
+    _in = rep.filter(~pl.col("session_excluded"))
+    _r = _in.sort((pl.col("v20_ml") - pl.col("v20_ml").median()).abs()).row(
+        0, named=True
+    )
     nominal_inputs = {
         "m_empty_g": _r["m_empty_g"],
         "m_full_g": _r["m_full_g"],
@@ -1252,8 +1294,8 @@ def _(mo):
 
     ### 6.2 Reproducibility
 
-    The fit also gives the precision of the whole procedure, as relative
-    standard deviations (% RSD) of the mean V₂₀:
+    The fit also gives the precision of the whole procedure. Each SD is for a
+    single fill, and % RSD divides it by the mean V₂₀:
 
     * **repeatability** $s_r$: same day, fill to fill;
     * **reproducibility** $s_R = \sqrt{s_r^2 + s_s^2}$: a flask calibrated again
@@ -1379,45 +1421,79 @@ def _(BLUE, GRAY, LAYOUT, ORANGE, RED, go, mo, pl, rep, repro, sa):
 
 
 @app.cell(hide_code=True)
-def _(cfg, key, mo):
-    _repro = (
-        f"{key['repro']['s_R_ml']:.4f} mL ({key['repro']['rsd_R_pct']:.4f} % RSD)"
+def _(O2_TARGET_PCT, REAGENT_ML, cfg, key, mo):
+    _o2 = key["o2"]
+    _T, _k = O2_TARGET_PCT, cfg.coverage_k
+    _which = (
+        f"the {_o2['n']} flasks passing QC"
+        if _o2["passing_only"]
+        else f"all {_o2['n']} flasks (none pass QC yet)"
+    )
+    _fill = (
+        "reproducibility $s_R$ (section 6)"
         if key["repro"] is not None
-        else "not estimable (no flask measured in two linked sessions)"
+        else "pooled repeatability $s_p$ (no session analysis)"
+    )
+    _small = _o2["share_k_max"] < 10
+    _verdict = (
+        f"**The volume is a small part of the O₂ error.** Even for the worst flask, "
+        f"read against the stricter interpretation, it is {_o2['share_k_max']:.1f} % "
+        f"of the variance; the other {100 - _o2['share_k_max']:.0f} % is left for "
+        "the titration, standardization, blank, reagent volume and sampling."
+        if _small
+        else f"**The volume is not a small part of the O₂ error:** up to "
+        f"{_o2['share_k_max']:.0f} % of the variance for the worst flask. "
+        "Re-measure the flasks with the largest U first."
     )
     _dominant = (
-        "Type A (fill-to-fill scatter) dominates: pooled repeatability is "
-        f"{key['s_p_ml']:.4f} mL. Work on the fill, stopper seating, wiping and on "
-        "measuring the temperature of the water that is actually in the flask "
-        "before adding replicates."
-        if key["type_a_dominates"]
-        else "Type B dominates, mostly water temperature (see the budget): use a "
-        "calibrated 0.01 °C probe in the fill water and fill near 20 °C. Adding "
-        "replicates reduces only the Type A term."
+        "The volume term is mostly fill-to-fill scatter, which recurs with every "
+        "sample. More calibration fills shrink only the calibration part; better "
+        "filling and stopper seating shrink both."
+        if _o2["s_fill_pct"] > _o2["u_cal_pct"]
+        else "The volume term is mostly the calibration itself. More fills on "
+        "more days shrink its Type A part (section 5.1); the Type B part needs "
+        "better instruments, mostly the water thermometer."
     )
     mo.md(rf"""
-    ## 7. Fitness for GO-SHIP oxygen
+    ## 7. Is the flask volume a small part of the O₂ error?
 
-    | | value |
-    |---|---|
-    | median U (k=2), all flasks | **{key["U_ml"]:.4f} mL** ({key["U_rel_pct"]:.4f} %) |
-    | reproducibility $s_R$ (another day) | {_repro} |
-    | flasks passing QC | {key["n_pass"]} of {key["n_flasks"]} |
-    | DOE SOP 13 (Dickson et al. 2007): reproducibility (QC spec) | {cfg.max_rsd_pct} % RSD, U ≤ {cfg.coverage_k * cfg.max_rsd_pct:.2f} % |
-    | Langdon (2010): achievable volume uncertainty | ±0.003 mL (no basis given) |
-    | GO-SHIP O₂ accuracy target | < 0.1 % |
-    | **share of the O₂ variance from volume**, $(U_\text{{rel}}/0.1\,\%)^2$ | **{key["var_share_pct"]:.2f} %** |
-    | budget left for all other O₂ terms, $\sqrt{{0.1^2 - U_\text{{rel}}^2}}$ | {key["left_pct"]:.4f} % |
-    | U as a fraction of the 0.1 % target (linear ratio) | {100 * key["ratio"]:.1f} % |
+    **The volume error in one O₂ result** has two parts, both relative to the
+    flask volume, and they add in quadrature:
 
-    Independent uncertainties add in quadrature, so the volume term's share of
-    the O₂ uncertainty is the square of the ratio, not the ratio itself. The
-    linear ratio only applies if every error pushed the same way. Both figures
-    take the 0.1 % target as an expanded (~95 %) uncertainty, like U. If it is
-    one standard uncertainty instead, compare $u = U/2$: the variance share is
-    then a quarter of the value above ({key["var_share_pct"] / 4:.2f} %).
+    * the flask's **calibration** uncertainty, $u_\text{{cal}} = U/{_k:g}$: the
+      same for every sample in that flask;
+    * the **fill-to-fill** scatter of trapping a sample, new on every sample.
+      It is the same stopper seating and meniscus as in a calibration fill, so
+      it is estimated by the {_fill}.
+
+    $$u_V = \sqrt{{u_\text{{cal}}^2 + s_R^2}}$$
+
+    **The O₂ target** is the {_T} % (about ±0.3 µmol kg⁻¹) that Langdon (2010)
+    quotes from Carpenter (1965) as the accuracy of the Winkler method. No
+    coverage factor is given, so both readings are shown: as an expanded
+    (k={_k:g}) uncertainty, compare $k\,u_V$ with it (stricter); as one standard
+    deviation, compare $u_V$. Uncertainties add in quadrature, so the volume's
+    **share of the O₂ variance** is the square of the ratio.
+
+    Over {_which}:
+
+    | | median flask | worst flask |
+    |---|---|---|
+    | calibration $u_\text{{cal}}$ (k=1) | {_o2["u_cal_pct"]:.4f} % | |
+    | fill-to-fill scatter (k=1) | {_o2["s_fill_pct"]:.4f} % | |
+    | **volume term $u_V$** (k=1) | **{_o2["u_med_pct"]:.4f} %** | **{_o2["u_max_pct"]:.4f} %** |
+    | share of O₂ variance, {_T} % read as k={_k:g} | {_o2["share_k_med"]:.1f} % | **{_o2["share_k_max"]:.1f} %** |
+    | share of O₂ variance, {_T} % read as 1 SD | {_o2["share_sd_med"]:.2f} % | {_o2["share_sd_max"]:.2f} % |
+
+    {_verdict}
 
     {_dominant}
+
+    For reference: DOE SOP 13 (the QC spec) asks for {cfg.max_rsd_pct} % RSD;
+    Langdon's ±0.003 mL for the volume has no stated basis (section 1). WOCE
+    required < 1 % accuracy and 0.1 % precision for O₂. Not included here: the
+    {REAGENT_ML:g} mL of reagents (a dispenser term) and the sample temperature
+    (section 8).
     """)
     return
 
@@ -1453,11 +1529,14 @@ def _(
     BLUE,
     GRAY,
     LAYOUT,
+    O2_TARGET_PCT,
     ORANGE,
     RED,
+    REAGENT_ML,
     go,
     mo,
     np,
+    seawater_density_eos80,
     ts_err,
     ts_o2,
     ts_pickle,
@@ -1466,23 +1545,9 @@ def _(
     volume_at,
     water_density,
 ):
-    def _rho_sw(t, s):
-        # UNESCO EOS-80 at 1 atm (Millero & Poisson 1981), kg m-3
-        rw = (
-            999.842594
-            + 6.793952e-2 * t
-            - 9.095290e-3 * t**2
-            + 1.001685e-4 * t**3
-            - 1.120083e-6 * t**4
-            + 6.536332e-9 * t**5
-        )
-        a = 8.24493e-1 - 4.0899e-3 * t + 7.6438e-5 * t**2 - 8.2467e-7 * t**3
-        a = a + 5.3875e-9 * t**4
-        b = -5.72466e-3 + 1.0227e-4 * t - 1.6546e-6 * t**2
-        return rw + a * s + b * s**1.5 + 4.8314e-4 * s**2
-
+    _rho_sw = seawater_density_eos80
     _t, _s, _v20 = ts_pickle.value, ts_sal.value, v_nom
-    _vs = float(volume_at(_v20, _t)) - 2.0  # sample volume, mL
+    _vs = float(volume_at(_v20, _t)) - REAGENT_ML  # sample volume, mL
     # relative O2 error per degC of error in the recorded t_s (+ = O2 too high)
     _per_l = -ALPHA_BOROSILICATE * _v20 / _vs
     _drho = (_rho_sw(_t + 0.01, _s) - _rho_sw(_t - 0.01, _s)) / 0.02
@@ -1518,9 +1583,9 @@ def _(
             },
         )
     _fig.add_hline(
-        y=0.1,
+        y=O2_TARGET_PCT,
         line={"color": RED, "dash": "dash"},
-        annotation_text="GO-SHIP 0.1 %",
+        annotation_text=f"{O2_TARGET_PCT} % O₂ accuracy",
         annotation_position="top left",
     )
     _fig.update_layout(
@@ -1544,11 +1609,13 @@ def _(
 
     * **Per volume (mg/L) the sample temperature barely matters.** Only the glass
       expansion depends on it, about {100 * abs(_per_l):.4f} % per °C, so even a
-      2 °C mistake is ~{100 * abs(_per_l) * 2:.3f} %, far inside the 0.1 % target.
+      2 °C mistake is ~{100 * abs(_per_l) * 2:.3f} %, far inside the
+      {O2_TARGET_PCT} % accuracy.
     * **Per kg it matters ~{abs(_per_kg / _per_l):.0f}× more**, because the seawater
       density changes {100 * abs(_per_kg - _per_l):.3f} % per °C at {_t:.0f} °C
       (less in cold water, more in warm). It still takes about
-      {0.1 / (100 * abs(_per_kg)):.1f} °C of error to use the whole 0.1 % budget,
+      {O2_TARGET_PCT / (100 * abs(_per_kg)):.1f} °C of error to use the whole
+      {O2_TARGET_PCT} % budget,
       so a thermometer good to ~0.5 °C keeps this term under
       {100 * abs(_per_kg) * 0.5:.3f} %.
     * The mg/L value is the concentration at the pickling temperature. Converting
@@ -1730,6 +1797,8 @@ def _(mo):
     mo.md(r"""
     ## References
 
+    * Carpenter, J. H. (1965). The Chesapeake Bay Institute technique for the
+      Winkler dissolved oxygen method. *Limnol. Oceanogr.* 10, 141–143.
     * Dickson, A. G., Sabine, C. L. and Christian, J. R. (eds.) (2007). SOP 13:
       Gravimetric calibration of volume contained using water. *Guide to Best
       Practices for Ocean CO₂ Measurements*, PICES Special Publication 3.
