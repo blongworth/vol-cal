@@ -161,7 +161,7 @@ def _(cfg, csv_path, key, mo):
     ## Summary
 
     **{key["n_flasks"]}** flasks were calibrated from **{key["n_fills"]}** fills
-    {_when} (`{csv_path.value.split("/")[-1]}`).
+    {_when} (`{csv_path.split("/")[-1]}`).
 
     | | result |
     |---|---|
@@ -230,7 +230,8 @@ def _(mo):
 
     The input is one row per fill (CSV; see the README for the columns). On the
     command line, `marimo edit notebooks/calibration_explained.py -- --csv
-    path/to/input.csv` sets the file. Validation warnings are listed under it.
+    path/to/input.csv` sets the default file; pick another below. Validation
+    warnings are listed under it.
     """)
     return
 
@@ -239,17 +240,31 @@ def _(mo):
 def _(mo):
     # `marimo export html notebook.py -- --csv path/to/input.csv` overrides this
     default_csv = mo.cli_args().get("csv") or str(
-        mo.notebook_dir() / ".." / "data" / "example_input.csv"
+        mo.notebook_dir().parent / "data" / "example_input.csv"
     )
-    csv_path = mo.ui.text(value=default_csv, label="Input CSV", full_width=True)
-    csv_path
+    csv_browser = mo.ui.file_browser(
+        initial_path=mo.notebook_dir().parent / "data",
+        value=default_csv,
+        filetypes=[".csv"],
+        multiple=False,
+        restrict_navigation=False,
+        label="Input CSV",
+    )
+    csv_browser
+    return csv_browser, default_csv
+
+
+@app.cell
+def _(csv_browser, default_csv):
+    # the file picked in the browser, else the default (or --csv)
+    csv_path = str(csv_browser.path() or default_csv)
     return (csv_path,)
 
 
 @app.cell
 def _(ValidationError, csv_path, mo, pl, read_input, summarize_issues):
     try:
-        raw, issues = read_input(csv_path.value)
+        raw, issues = read_input(csv_path)
         load_msg = mo.md(
             f"Loaded **{raw.height}** replicate rows, "
             f"**{raw['flask_id'].n_unique()}** flasks."
