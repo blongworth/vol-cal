@@ -1,0 +1,7 @@
+date,time_utc,flask_id,reading_g,condition,operator,balance_id,t_air_c,p_air_hpa,rh_pct,notes
+2026-12-14,,A-13,113.6048,as stored,BL,B207693161,,,,balance check after 12-11 offset
+2026-12-14,,A-14,115.3746,as stored,BL,B207693161,,,,balance check after 12-11 offset; also A-14 rep 7 tare
+2026-12-14,,A-15,112.0993,as stored,BL,B207693161,,,,balance check after 12-11 offset
+2026-12-15,,A-13,113.6069,after oven dry,BL,B207693161,,,,earlier as-stored readings also heavy (not recorded)
+2026-12-15,,A-14,115.3774,after oven dry,BL,B207693161,,,,earlier as-stored readings also heavy (not recorded)
+2026-12-15,,A-15,112.1028,after oven dry,BL,B207693161,,,,earlier as-stored readings also heavy (not recorded)

@@ -1,4 +1,4 @@
-"""Command-line interface: ``vol-cal template|compute|capture|ruuvi``."""
+"""Command-line interface: ``vol-cal template|compute|capture|check|ruuvi``."""
 
 import argparse
 import sys
@@ -405,6 +405,75 @@ def _show(env_dev, text: str) -> None:
         print(f"  (display not updated: {e})")
 
 
+def _check(a: argparse.Namespace) -> int:
+    """Weigh dry check flasks and log them with the offset from their tare."""
+    from vol_cal.balance import (
+        BalanceError,
+        MettlerBalance,
+        append_check,
+        reference_dry_weights,
+    )
+
+    ref = (
+        reference_dry_weights(a.datasheet)
+        if a.datasheet and Path(a.datasheet).exists()
+        else {}
+    )
+    if not ref:
+        print(f"no reference dry weights ({a.datasheet}): offsets not shown")
+    bal = MettlerBalance(a.port, baudrate=a.baud)
+    env = None
+    offsets = []
+    try:
+        serial_no = bal.serial_number()
+        print(f"connected to balance {serial_no} on {a.port}")
+        # the air sensor setup is capture's; it opens one only for the full stage
+        env = _open_env(argparse.Namespace(**vars(a), stage="full"))
+        for fid in a.flasks:
+            if _ask(f"place {fid} on the pan, close doors, Enter (s = skip)") == "s":
+                continue
+            try:
+                r = bal.weigh_stable()
+            except BalanceError as e:
+                print(f"  {fid}: {e}; skipped")
+                continue
+            now = datetime.now(UTC)
+            row = {
+                "date": now.strftime("%Y-%m-%d"),
+                "time_utc": now.strftime("%H:%M:%S"),
+                "flask_id": fid,
+                "reading_g": r.text,
+                "condition": a.condition,
+                "operator": a.operator,
+                "balance_id": serial_no,
+                "notes": a.notes,
+            }
+            if env is not None:
+                row |= _air_values(env)
+            append_check(a.csv, row)
+            if fid in ref:
+                off = 1000 * (r.value - ref[fid])
+                offsets.append(off)
+                print(f"  {fid} {r.text} g ({off:+.1f} mg vs {ref[fid]:.4f})")
+            else:
+                print(f"  {fid} {r.text} g (no reference dry weight)")
+    finally:
+        bal.close()
+        if env is not None:
+            env.close()
+    if offsets:
+        print(
+            f"mean offset {sum(offsets) / len(offsets):+.1f} mg ({len(offsets)} flasks)"
+        )
+        if len(offsets) > 1:
+            print(
+                "  all off by the same amount: balance (re-zero / adjust); "
+                "scattered: the flasks"
+            )
+    print(f"saved to {a.csv}")
+    return 0
+
+
 def _ruuvi(a: argparse.Namespace) -> int:
     import time
 
@@ -537,6 +606,38 @@ def build_parser() -> argparse.ArgumentParser:
         "--rh-pct", type=float, help="lab relative humidity, %% (otherwise prompted)"
     )
     k.set_defaults(func=_capture)
+
+    ch = sub.add_parser(
+        "check", help="weigh dry check flasks to check the balance between days"
+    )
+    ch.add_argument(
+        "csv",
+        nargs="?",
+        default="data/balance_checks.csv",
+        help="check-weight CSV to append to (default data/balance_checks.csv)",
+    )
+    ch.add_argument("--port", required=True, help="e.g. /dev/cu.usbserial-XXXX")
+    ch.add_argument("--baud", type=int, default=9600)
+    ch.add_argument(
+        "--datasheet",
+        default="data/ooi_winkler_flask_cal.csv",
+        help="calibration CSV with the flasks' tares, for the offsets",
+    )
+    ch.add_argument("--flasks", nargs="+", default=["A-13", "A-14", "A-15"])
+    ch.add_argument("--condition", default="as stored", help='e.g. "after oven dry"')
+    ch.add_argument("--operator", default="")
+    ch.add_argument("--notes", default="")
+    chair = ch.add_mutually_exclusive_group()
+    chair.add_argument("--env-port", help="DPS310 air logger data port")
+    chair.add_argument(
+        "--ruuvi",
+        nargs="?",
+        const="auto",
+        metavar="MAC",
+        help="read air T, P and RH from a RuuviTag (without MAC: the one in range)",
+    )
+    ch.add_argument("--ruuvi-window", type=float, default=90.0, metavar="S")
+    ch.set_defaults(func=_check)
 
     r = sub.add_parser(
         "ruuvi", help="list RuuviTags nearby, or show one tag's readings"

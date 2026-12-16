@@ -82,6 +82,17 @@ Validation reports problems by spreadsheet row and never silently fixes them:
    - To try it without hardware, run `uv run python scripts/fake_balance.py` and point `--port` at the port it prints.
    - To watch the CSV fill in from a second terminal, run `scripts/watch_csv.sh session.csv [ROWS] [SECONDS]`. It shows the last rows as a table and needs csvkit.
 
+3. **`vol-cal check` (balance check with dry flasks).** Tares are weighed once and reused on later days, so a balance zero or span shift between days does not cancel. At the start of each session, weigh a few dry check flasks:
+
+   ```sh
+   uv run vol-cal check --port /dev/cu.usbserial-XXXX --operator BL            # A-13, A-14, A-15
+   uv run vol-cal check --port ... --flasks A-13 A-15 --condition "after oven dry" --ruuvi
+   ```
+
+   - Each stable reading is appended to `data/balance_checks.csv` (or the CSV given) with the UTC time, balance serial number, condition and optional air T/P/RH.
+   - It prints each flask's offset from its reference dry weight: the mean of its tares in `--datasheet` (default `data/ooi_winkler_flask_cal.csv`), leaving out rows with a note (copied tares, earlier checks).
+   - All flasks off by about the same amount points to the balance: re-zero or adjust it before filling. Scattered offsets of about 1 mg are the flasks themselves.
+
 ### Air conditions from a DPS310 logger
 
 `firmware/circuitpython/` runs on an Adafruit Feather RP2040 with a DPS310 breakout and the 2.9" grayscale e-ink FeatherWing (4777). With `--env-port`, `capture --stage full` reads the air temperature and pressure from it at each full weighing and writes them on that row. You no longer type them once per session. The display shows the current values and the last row recorded.

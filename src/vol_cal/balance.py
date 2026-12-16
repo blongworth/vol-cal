@@ -141,3 +141,51 @@ def upsert_reading(
     df.write_csv(tmp)
     tmp.replace(csv_path)
     return df
+
+
+CHECK_COLUMNS = [
+    "date",
+    "time_utc",
+    "flask_id",
+    "reading_g",
+    "condition",
+    "operator",
+    "balance_id",
+    "t_air_c",
+    "p_air_hpa",
+    "rh_pct",
+    "notes",
+]
+
+
+def reference_dry_weights(datasheet: str | Path) -> dict[str, float]:
+    """Mean measured dry weight per flask from a calibration datasheet.
+
+    Uses rows with a tare and no note, so copied tares ("tare = mean of ...")
+    and earlier balance checks are left out.
+    """
+    df = pl.read_csv(datasheet, infer_schema=False)
+    if "notes" not in df.columns:
+        df = df.with_columns(pl.lit(None, dtype=pl.String).alias("notes"))
+    return dict(
+        df.filter(
+            pl.col("m_empty_g").is_not_null()
+            & (pl.col("notes").is_null() | (pl.col("notes") == ""))
+        )
+        .group_by("flask_id")
+        .agg(pl.col("m_empty_g").cast(pl.Float64).mean())
+        .iter_rows()
+    )
+
+
+def append_check(csv_path: str | Path, row: dict[str, object]) -> None:
+    """Append one check-weight row (CHECK_COLUMNS) to ``csv_path``."""
+    import csv
+
+    csv_path = Path(csv_path)
+    new = not csv_path.exists() or csv_path.stat().st_size == 0
+    with csv_path.open("a", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=CHECK_COLUMNS, lineterminator="\n")
+        if new:
+            w.writeheader()
+        w.writerow(row)
