@@ -11,3 +11,6 @@ date,time_utc,flask_id,reading_g,condition,operator,balance_id,t_air_c,p_air_hpa
 2026-12-16,19:14:36,A-13,113.6070,as stored,BL,B207693161,,,,After internal calibration
 2026-12-16,19:14:53,A-14,115.3771,as stored,BL,B207693161,,,,After internal calibration
 2026-12-16,19:15:07,A-15,112.1025,as stored,BL,B207693161,,,,After internal calibration
+2026-12-17,21:04:23,A-13,113.6045,as stored,BL,B207693161,,,,
+2026-12-17,21:04:43,A-14,115.3741,as stored,BL,B207693161,,,,
+2026-12-17,21:05:02,A-15,112.0999,as stored,BL,B207693161,,,,
