@@ -53,6 +53,45 @@ date,time_utc,flask_id,reading_g,condition,operator,balance_id,t_air_c,p_air_hpa
 2026-12-18,21:31:00,C-08,110.2326,end-of-run dry,BL,B207693161,22.41,1010.56,30.0,propellant check of 12-15 tares
 2026-12-18,21:31:16,C-09,111.4942,end-of-run dry,BL,B207693161,22.41,1010.56,30.0,propellant check of 12-15 tares
 2026-12-18,21:31:32,C-10,115.2079,end-of-run dry,BL,B207693161,22.40,1010.57,30.0,propellant check of 12-15 tares
-2026-12-21,19:43:30,A-13,113.6062,as stored,BL,B207693161,,,,before oven dry
-2026-12-21,19:44:06,A-14,115.3757,as stored,BL,B207693161,,,,before oven dry
-2026-12-21,19:44:59,A-15,112.1016,as stored,BL,B207693161,,,,before oven dry
+2026-12-21,19:43:30,A-13,113.6062,as stored,BL,B207693161,22.47,1005.01,27.9,before oven dry (air from RuuviTag 90 s mean at 19:58 UTC)
+2026-12-21,19:44:06,A-14,115.3757,as stored,BL,B207693161,22.47,1005.01,27.9,before oven dry (air from RuuviTag 90 s mean at 19:58 UTC)
+2026-12-21,19:44:59,A-15,112.1016,as stored,BL,B207693161,22.47,1005.01,27.9,before oven dry (air from RuuviTag 90 s mean at 19:58 UTC)
+2026-12-21,21:37:40,C-11,116.8481,end-of-run dry,BL,B207693161,22.95,1006.68,27.7,propellant check of 12-16 tares
+2026-12-21,21:38:11,C-12,114.2104,end-of-run dry,BL,B207693161,22.95,1006.67,27.7,propellant check of 12-16 tares
+2026-12-21,21:38:27,C-13,117.4255,end-of-run dry,BL,B207693161,22.95,1006.67,27.8,propellant check of 12-16 tares
+2026-12-21,21:38:43,C-14,112.4602,end-of-run dry,BL,B207693161,22.96,1006.67,27.9,propellant check of 12-16 tares
+2026-12-21,21:39:12,C-15,109.4474,end-of-run dry,BL,B207693161,22.96,1006.67,28.1,propellant check of 12-16 tares
+2026-12-21,21:39:26,C-16,113.5829,end-of-run dry,BL,B207693161,22.96,1006.67,28.3,propellant check of 12-16 tares
+2026-12-21,21:39:47,C-17,112.7026,end-of-run dry,BL,B207693161,22.96,1006.67,28.4,propellant check of 12-16 tares
+2026-12-21,21:40:06,C-18,114.1964,end-of-run dry,BL,B207693161,22.96,1006.67,28.5,propellant check of 12-16 tares
+2026-12-21,21:40:23,C-19,114.0092,end-of-run dry,BL,B207693161,22.96,1006.67,28.6,propellant check of 12-16 tares
+2026-12-21,21:40:38,C-20,117.0993,end-of-run dry,BL,B207693161,22.96,1006.67,28.6,propellant check of 12-16 tares
+2026-12-21,21:40:51,C-21,115.8998,end-of-run dry,BL,B207693161,22.96,1006.68,28.5,propellant check of 12-16 tares
+2026-12-21,21:41:06,C-22,110.5129,end-of-run dry,BL,B207693161,22.96,1006.69,28.5,propellant check of 12-16 tares
+2026-12-21,22:01:49,C-11,116.8469,end-of-run dry,BL,B207693161,22.89,1007.17,27.7,propellant check of 12-16 tares
+2026-12-21,22:02:07,C-12,114.2090,end-of-run dry,BL,B207693161,22.89,1007.17,27.7,propellant check of 12-16 tares
+2026-12-21,22:02:23,C-13,117.4241,end-of-run dry,BL,B207693161,22.89,1007.18,27.8,propellant check of 12-16 tares
+2026-12-21,22:02:37,C-14,112.4591,end-of-run dry,BL,B207693161,22.89,1007.20,28.0,propellant check of 12-16 tares
+2026-12-21,22:02:56,C-15,109.4454,end-of-run dry,BL,B207693161,22.89,1007.21,28.1,propellant check of 12-16 tares
+2026-12-21,22:03:11,C-16,113.5818,end-of-run dry,BL,B207693161,22.89,1007.21,28.1,propellant check of 12-16 tares
+2026-12-21,22:03:25,C-17,112.7015,end-of-run dry,BL,B207693161,22.89,1007.22,28.1,propellant check of 12-16 tares
+2026-12-21,22:03:38,C-18,114.1952,end-of-run dry,BL,B207693161,22.89,1007.23,28.2,propellant check of 12-16 tares
+2026-12-21,22:03:52,C-19,114.0079,end-of-run dry,BL,B207693161,22.89,1007.24,28.2,propellant check of 12-16 tares
+2026-12-21,22:04:05,C-20,117.0983,end-of-run dry,BL,B207693161,22.89,1007.26,28.2,propellant check of 12-16 tares
+2026-12-21,22:04:19,C-21,115.8990,end-of-run dry,BL,B207693161,22.89,1007.26,28.1,propellant check of 12-16 tares
+2026-12-21,22:04:32,C-22,110.5125,end-of-run dry,BL,B207693161,22.89,1007.27,28.2,propellant check of 12-16 tares
+2026-12-21,22:05:55,C-11,116.8467,end-of-run dry,BL,B207693161,22.90,1007.35,28.4,propellant check of 12-16 tares
+2026-12-21,22:06:14,C-12,114.2094,end-of-run dry,BL,B207693161,22.90,1007.34,28.4,propellant check of 12-16 tares
+2026-12-21,22:06:28,C-13,117.4242,end-of-run dry,BL,B207693161,22.90,1007.34,28.3,propellant check of 12-16 tares
+2026-12-21,22:06:42,C-14,112.4593,end-of-run dry,BL,B207693161,22.89,1007.34,28.3,propellant check of 12-16 tares
+2026-12-21,22:06:57,C-15,109.4455,end-of-run dry,BL,B207693161,22.89,1007.33,28.2,propellant check of 12-16 tares
+2026-12-21,22:07:11,C-16,113.5815,end-of-run dry,BL,B207693161,22.89,1007.34,28.2,propellant check of 12-16 tares
+2026-12-21,22:07:29,C-17,112.7014,end-of-run dry,BL,B207693161,22.89,1007.34,28.1,propellant check of 12-16 tares
+2026-12-21,22:07:50,C-18,114.1953,end-of-run dry,BL,B207693161,22.90,1007.35,28.0,propellant check of 12-16 tares
+2026-12-21,22:08:04,C-19,114.0080,end-of-run dry,BL,B207693161,22.90,1007.35,28.0,propellant check of 12-16 tares
+2026-12-21,22:08:25,C-20,117.0982,end-of-run dry,BL,B207693161,22.90,1007.37,27.9,propellant check of 12-16 tares
+2026-12-21,22:08:39,C-21,115.8988,end-of-run dry,BL,B207693161,22.90,1007.37,27.9,propellant check of 12-16 tares
+2026-12-21,22:08:55,C-22,110.5123,end-of-run dry,BL,B207693161,22.90,1007.38,27.9,propellant check of 12-16 tares
+2026-12-21,22:18:51,A-13,113.6026,after oven dry,BL,B207693161,22.87,1007.74,27.8,after oven drying; flasks still warm from oven
+2026-12-21,22:19:24,A-14,115.3716,after oven dry,BL,B207693161,22.87,1007.75,28.0,after oven drying; flasks still warm from oven
+2026-12-21,22:20:11,A-15,112.0984,after oven dry,BL,B207693161,22.87,1007.77,28.3,after oven drying; flasks still warm from oven
