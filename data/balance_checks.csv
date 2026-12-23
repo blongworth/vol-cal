@@ -170,3 +170,9 @@ date,time_utc,flask_id,reading_g,condition,operator,balance_id,t_air_c,p_air_hpa
 2026-12-22,22:00:18,D-04,115.7803,end-of-run dry,BL,B207693161,21.95,1025.06,26.9,"end-of-run tare check, dried overnight"
 2026-12-22,22:00:31,D-05,111.4879,end-of-run dry,BL,B207693161,21.95,1025.07,26.9,"end-of-run tare check, dried overnight"
 2026-12-22,22:01:04,D-06,115.5758,end-of-run dry,BL,B207693161,21.95,1025.08,26.9,"end-of-run tare check, dried overnight"
+2026-12-23,19:55:46,A-13,113.6043,as stored,BL,B207693161,22.09,1025.57,39.8,before FACT
+2026-12-23,19:56:12,A-14,115.3749,as stored,BL,B207693161,22.13,1025.56,39.5,before FACT
+2026-12-23,19:56:30,A-15,112.1005,as stored,BL,B207693161,22.15,1025.61,39.6,before FACT
+2026-12-23,19:57:48,A-13,113.6046,as stored,BL,B207693161,22.16,1025.66,40.2,after FACT
+2026-12-23,19:58:14,A-14,115.3749,as stored,BL,B207693161,22.16,1025.67,40.2,after FACT
+2026-12-23,19:58:30,A-15,112.1004,as stored,BL,B207693161,22.16,1025.67,40.3,after FACT

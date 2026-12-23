@@ -1436,6 +1436,344 @@ def _(BLUE, GRAY, LAYOUT, ORANGE, RED, go, mo, pl, rep, repro, sa):
 
 
 @app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 6.3 Balance checks and tare integrity
+
+    Each flask is **tared once**, dry, before its first fill, and that tare is
+    used for every fill. The session fit cannot see two kinds of tare error:
+
+    * **a balance shift** between the tare day and the fill day;
+    * **a constant error in one flask's tare.** It moves all of that flask's
+      fills by the same amount, so it ends up in $\mu_i$. Every 1 mg of tare
+      error is about 1 µL of volume (water ≈ 1.003 mL/g).
+
+    **Check flasks.** A few calibrated flasks (whose reference dry weight is
+    the mean of their unannotated tares) are re-weighed dry on fill days and
+    logged in `balance_checks.csv` (`vol-cal check`). All check flasks off by
+    the same amount means the balance moved. Scattered offsets point to the
+    flasks themselves (moisture, dust, gas).
+
+    **Propellant in "dry" flasks.** Canned air dusters are not air: they
+    contain 1,1,1,2-tetrafluoroethane (HFC-134a), about 4.2 mg/mL against
+    1.19 mg/mL for air. Blowing out a flask leaves it full of the heavier
+    gas, so the flask weighs up to **~3 mg per mL** too much (≈ 400 mg for a
+    140 mL flask). The gas leaks out through the ground-glass joint only
+    slowly, so repeat weighings agree to < 1 mg and look like a good tare.
+    Inverting the flask or flushing it with air clears it. When this has
+    happened, the flasks are dried again after their fills, weighed in
+    triplicate (condition `end-of-run dry`), and the mean replaces the tare.
+    The original value is kept in the row's note ("tare replaced …, was …").
+
+    **Air buoyancy on the tare.** The balance is adjusted with steel weights
+    (8.0 g/mL), but a flask is mostly borosilicate glass (2.23 g/mL), so it
+    displaces more air than its mass in steel. When the air density changes
+    between the tare and the fill, the tare reading changes by
+
+    $$\Delta m \approx -\,m_\text{empty}\,\Delta\rho_a
+      \left(\frac{1}{\rho_\text{glass}} - \frac{1}{\rho_\text{ref}}\right)$$
+
+    about **0.04 mg per hPa** for a 115 g flask (or 0.8 mg for a 20 hPa
+    weather swing). The volume equation applies the fill-time air density to
+    both weighings, so this part of the tare does not cancel. It is ≲ 1 µL
+    and is not corrected. When an end-of-run dry weight is compared with a
+    tare below, it is taken out, using the air at the flask's first fill
+    because the air at tare time was not logged.
+    """)
+    return
+
+
+@app.cell
+def _(csv_path, pl):
+    from pathlib import Path
+
+    from vol_cal.balance import reference_dry_weights
+
+    # balance-check log kept next to the datasheet
+    checks_path = Path(csv_path).parent / "balance_checks.csv"
+    if checks_path.exists():
+        _refs = reference_dry_weights(csv_path)
+        checks = (
+            pl.read_csv(checks_path, infer_schema=False)
+            .with_columns(
+                pl.col("reading_g").cast(pl.Float64),
+                pl.concat_str(
+                    "date",
+                    pl.lit("T"),
+                    pl.col("time_utc").fill_null("12:00:00"),
+                )
+                .str.to_datetime("%Y-%m-%dT%H:%M:%S")
+                .alias("when"),
+                pl.col("flask_id")
+                .replace_strict(_refs, default=None, return_dtype=pl.Float64)
+                .alias("ref_g"),
+            )
+            .with_columns(
+                ((pl.col("reading_g") - pl.col("ref_g")) * 1000).alias("offset_mg")
+            )
+        )
+        if checks["ref_g"].is_null().all():  # log is for flasks in another file
+            checks = None
+    else:
+        checks = None
+    return checks, checks_path
+
+
+@app.cell
+def _(LAYOUT, GRAY, checks, checks_path, go, mo, pl):
+    if checks is None:
+        _out = mo.md(
+            f"*No balance checks (`{checks_path.name}`) for flasks in this file.*"
+        )
+    else:
+        # check flasks: not end-of-run tare checks or unused tares
+        _cf = checks.filter(
+            ~pl.col("condition").is_in(["end-of-run dry", "dry tare (unused)"])
+            & pl.col("ref_g").is_not_null()
+        ).sort("when")
+        _fig = go.Figure()
+        _fig.add_hrect(
+            y0=-1, y1=1, fillcolor=GRAY, opacity=0.12, line_width=0, layer="below"
+        )
+        _fig.add_hline(y=0, line={"color": GRAY, "width": 1})
+        _colors = ["#257de0", "#f47230", "#00b894"]
+        for _i, (_fid,) in enumerate(
+            _cf.select("flask_id").unique(maintain_order=True).iter_rows()
+        ):
+            _s = _cf.filter(pl.col("flask_id") == _fid)
+            _fig.add_scatter(
+                x=_s["when"],
+                y=_s["offset_mg"],
+                mode="lines+markers",
+                name=_fid,
+                line={"color": _colors[_i % 3], "width": 2},
+                marker={"size": 9, "line": {"color": "white", "width": 2}},
+                customdata=_s.select("reading_g", "condition", "notes").to_numpy(),
+                hovertemplate=f"{_fid}<br>%{{x|%Y-%m-%d %H:%M}}<br>"
+                "%{customdata[0]:.4f} g, %{y:+.1f} mg<br>"
+                "%{customdata[1]} %{customdata[2]}<extra></extra>",
+            )
+        _fig.update_layout(
+            **LAYOUT,
+            title="Check flasks: dry weight minus reference (band ±1 mg)",
+            xaxis_title="date (UTC)",
+            yaxis_title="offset (mg ≈ µL)",
+        )
+        _days = (
+            _cf.group_by("date")
+            .agg(
+                pl.len().alias("n"),
+                pl.col("condition").unique().sort().str.join(", "),
+                pl.col("offset_mg").mean().round(1).alias("mean_mg"),
+                (pl.col("offset_mg").max() - pl.col("offset_mg").min())
+                .round(1)
+                .alias("spread_mg"),
+                pl.col("notes").drop_nulls().unique().sort().str.join("; "),
+            )
+            .sort("date")
+        )
+        _out = mo.vstack(
+            [
+                mo.md(
+                    f"**{_cf.height}** check-flask readings on "
+                    f"**{_days.height}** days. A mean offset with a small spread "
+                    "suggests a balance shift, but one that survives the "
+                    "balance's internal adjustment and is gone on a later day "
+                    "is gas or moisture in the flasks (e.g. after an air duster)."
+                ),
+                _fig,
+                _days,
+            ]
+        )
+    _out
+    return
+
+
+@app.cell
+def _(BLUE, LAYOUT, go, mo, pl, raw, rep):
+    # tares replaced after an end-of-run dry check; old value is in the note
+    _ml_per_g = float((rep["v20_ml"] / rep["net_mass_g"]).median())
+    _r = raw.filter(pl.col("notes").fill_null("").str.contains("tare replaced"))
+    if _r.height == 0:
+        _out = mo.md("*No replaced tares in this file.*")
+    else:
+        _t = (
+            _r.with_columns(
+                pl.col("notes")
+                .str.extract(r"was (\d+\.\d+)")
+                .cast(pl.Float64)
+                .alias("old_g"),
+                pl.col("notes")
+                .str.extract(r"tare replaced (\d{4}-\d{2}-\d{2})")
+                .alias("replaced"),
+            )
+            .group_by("flask_id")
+            .agg(
+                pl.col("replaced").first(),
+                pl.col("old_g").mean().alias("old_tare_g"),
+                ((pl.col("old_g").max() - pl.col("old_g").min()) * 1000)
+                .round(1)
+                .alias("old_spread_mg"),
+                pl.col("m_empty_g").first().alias("new_tare_g"),
+            )
+            .with_columns(
+                ((pl.col("old_tare_g") - pl.col("new_tare_g")) * 1000)
+                .round(1)
+                .alias("excess_mg"),
+            )
+            .with_columns(
+                (pl.col("excess_mg") * _ml_per_g).round(0).alias("dV20_uL"),
+                pl.col("old_tare_g").round(4),
+            )
+            .sort("flask_id")
+        )
+        _fig = go.Figure(
+            go.Bar(
+                x=_t["flask_id"],
+                y=_t["excess_mg"],
+                marker={"color": BLUE, "cornerradius": 4},
+                customdata=_t.select("replaced", "dV20_uL").to_numpy(),
+                hovertemplate="%{x}: %{y:.1f} mg heavy, V₂₀ +%{customdata[1]:.0f} µL"
+                "<br>replaced %{customdata[0]}<extra></extra>",
+            )
+        )
+        _fig.update_layout(
+            **LAYOUT,
+            title="Excess mass of the replaced tares (old tare − end-of-run dry)",
+            yaxis_title="excess (mg ≈ µL)",
+            xaxis={"type": "category"},
+            bargap=0.25,
+        )
+        _out = mo.vstack(
+            [
+                mo.md(
+                    f"**{_t.height}** flasks had their tares replaced. The old tares "
+                    f"were **{_t['excess_mg'].min():.0f}–{_t['excess_mg'].max():.0f} mg** "
+                    f"heavy, so those volumes rose by "
+                    f"{_t['dV20_uL'].min():.0f}–{_t['dV20_uL'].max():.0f} µL. The old "
+                    "readings of each flask agreed within "
+                    f"{_t['old_spread_mg'].max():.1f} mg (`old_spread_mg`), so "
+                    "repeat weighings alone could not reveal the gas. The fills, "
+                    "QC and session offsets above already use the replaced tares."
+                ),
+                _fig,
+                _t,
+            ]
+        )
+    _out
+    return
+
+
+@app.cell
+def _(air_density_cipm2007, checks, mo, np, pl, rep):
+    # end-of-run dry weights vs the tares in use, adjusted for air buoyancy
+    _RHO_GLASS, _RHO_REF = 2.23, 8.0  # g/mL: borosilicate, steel weights
+    _eor = (
+        None
+        if checks is None
+        else checks.filter(pl.col("condition") == "end-of-run dry")
+    )
+    if _eor is None or _eor.height == 0:
+        _out = mo.md("*No end-of-run dry weights for flasks in this file.*")
+    else:
+        _first = (
+            rep.sort("datetime_utc")
+            .group_by("flask_id")
+            .agg(
+                pl.col("m_empty_g").mean().alias("tare_g"),
+                pl.col("t_air_c", "p_air_hpa", "rh_pct").first(),
+                pl.col("notes")
+                .fill_null("")
+                .str.contains("tare replaced")
+                .any()
+                .alias("replaced"),
+            )
+        )
+        _e = (
+            _eor.with_columns(pl.col("t_air_c", "p_air_hpa", "rh_pct").cast(pl.Float64))
+            .group_by("flask_id", "date")
+            .agg(
+                pl.len().alias("n"),
+                pl.col("reading_g").mean().alias("dry_g"),
+                ((pl.col("reading_g").max() - pl.col("reading_g").min()) * 1000)
+                .round(1)
+                .alias("spread_mg"),
+                pl.col("t_air_c", "p_air_hpa", "rh_pct").mean().name.suffix("_dry"),
+            )
+            .join(_first, on="flask_id")
+            .sort("date", "flask_id")
+        )
+        _d_rho = air_density_cipm2007(
+            _e["t_air_c_dry"].to_numpy(),
+            _e["p_air_hpa_dry"].to_numpy(),
+            _e["rh_pct_dry"].to_numpy(),
+        ) - air_density_cipm2007(
+            _e["t_air_c"].to_numpy(),
+            _e["p_air_hpa"].to_numpy(),
+            _e["rh_pct"].to_numpy(),
+        )  # kg/m3 = mg/mL
+        _e = (
+            _e.with_columns(
+                ((pl.col("dry_g") - pl.col("tare_g")) * 1000).alias("raw_mg"),
+                pl.Series(
+                    "buoyancy_mg",
+                    _e["dry_g"].to_numpy()
+                    * np.nan_to_num(_d_rho)
+                    * (1 / _RHO_GLASS - 1 / _RHO_REF),
+                ),
+                (pl.col("p_air_hpa_dry") - pl.col("p_air_hpa"))
+                .round(1)
+                .alias("dp_hpa"),
+            )
+            .with_columns(
+                (pl.col("raw_mg") + pl.col("buoyancy_mg")).alias("dry_minus_tare_mg")
+            )
+            .with_columns(pl.col(pl.Float64).round(4))
+        )
+        _kept = _e.filter(~pl.col("replaced"))
+        _summary = (
+            f"Of the {_kept.height} flasks whose tares were kept, the end-of-run "
+            f"dry weight is **{-_kept['dry_minus_tare_mg'].mean():.1f} ± "
+            f"{_kept['dry_minus_tare_mg'].std():.1f} mg lighter** than the tare "
+            "after the buoyancy adjustment: about that much moisture on the flask "
+            "when it was tared, the same as the check flasks' +1–2 mg as stored "
+            "against lower readings after oven drying. That makes those volumes "
+            f"≈ {-_kept['dry_minus_tare_mg'].mean() * 1.003:.1f} µL low, inside "
+            "the ±1–2 mg used to keep a tare and small against $s_r$; they are "
+            "not corrected."
+            if _kept.height > 1
+            else ""
+        )
+        _out = mo.vstack(
+            [
+                mo.md(
+                    f"**End-of-run dry weights:** {_e.height} flasks, weighed "
+                    "after drying and compared with the tare in use (mean over "
+                    "fills). `dp_hpa` is the pressure change from the first "
+                    "fill; `buoyancy_mg` puts the dry weight back on that day's "
+                    "air; `dry_minus_tare_mg` is what remains. Replaced tares have "
+                    "`raw_mg` = 0 by construction. " + _summary
+                ),
+                _e.select(
+                    "flask_id",
+                    "date",
+                    "n",
+                    "spread_mg",
+                    pl.col("tare_g").round(4),
+                    pl.col("dry_g").round(4),
+                    pl.col("raw_mg").round(1),
+                    "dp_hpa",
+                    pl.col("buoyancy_mg").round(1),
+                    pl.col("dry_minus_tare_mg").round(1),
+                    "replaced",
+                ),
+            ]
+        )
+    _out
+    return
+
+
+@app.cell(hide_code=True)
 def _(O2_TARGET_PCT, REAGENT_ML, cfg, key, mo):
     _o2 = key["o2"]
     _T, _k = O2_TARGET_PCT, cfg.coverage_k
