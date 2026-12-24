@@ -777,15 +777,10 @@ def _(GRAY, LAYOUT, flasks, go, mo, pl, rep):
     _d = rep.join(_fl, on="flask_id").with_columns(
         date=pl.col("session_key").fill_null("no date")
     )
-    # categorical slots in fixed order, one per measurement date (chronological)
-    _palette = [
-        "#257de0",
-        "#f47230",
-        "#00b894",
-        "#f2a600",
-        "#ee7fac",
-        "#008a17",
-    ]
+    # one discrete colour per date, cycling through six hues in date order, so
+    # each date differs from the five dates either side of it (a box's fills
+    # span neighbouring dates)
+    _palette = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"]
     _dates = sorted(_d["date"].unique())
     _fig = go.Figure()
     for _i, _date in enumerate(_dates):
@@ -794,10 +789,9 @@ def _(GRAY, LAYOUT, flasks, go, mo, pl, rep):
             x=_sub["flask_id"],
             y=_sub["dev_from_flask_mean_ml"],
             mode="markers",
-            name=_date,
+            name=_date[5:] if _date[:4].isdigit() else _date,
             marker={
-                # more dates than slots: the rest in gray (never reuse a hue)
-                "color": _palette[_i] if _i < len(_palette) else GRAY,
+                "color": _palette[_i % len(_palette)],
                 "size": 9,
                 "symbol": ["circle" if _ok else "x" for _ok in _sub["qc_pass"]],
                 "line": {"color": "white", "width": 1},
@@ -822,7 +816,9 @@ def _(GRAY, LAYOUT, flasks, go, mo, pl, rep):
         **LAYOUT,
         title="Replicate deviation from each flask's mean (dotted: ±2 s_p)",
         yaxis_title="V₂₀ − flask mean (mL)",
+        legend={"orientation": "h", "y": -0.22, "title": {"text": "fill date"}},
     )
+    _fig.update_layout(height=LAYOUT["height"] + 80)
     _v = rep["v20_ml"].mean()
     mo.vstack(
         [
@@ -1056,21 +1052,115 @@ def _(mo):
 
 
 @app.cell
-def _(effect_test, flasks, mo, pl, rep):
+def _(BLUE, GRAY, effect_test, flasks, mo, pl, rep):
+    import altair as alt
+
     # leave out the same outlier flasks as the pooled statistics, so a known bad
     # fill does not masquerade as an order/operator effect
     _excl = [x for x in flasks["pooled_excludes"][0].split(", ") if x]
     _good = rep.filter(~pl.col("flask_id").is_in(_excl) & ~pl.col("session_excluded"))
     _by_rep = effect_test(_good, "replicate")
     _by_op = effect_test(_good, "operator")
+    # within flask: each flask's fills as deviations from its own mean, µL,
+    # joined in fill order; mean ± 2 SE per fill number (≥ 3 fills)
+    _w = (
+        _good.filter(pl.len().over("flask_id") >= 2)
+        .with_columns((pl.col("dev_from_flask_mean_ml") * 1000).alias("dev"))
+        .sort("flask_id", "replicate")
+    )
+    _g = (
+        _w.group_by("replicate")
+        .agg(
+            pl.len().alias("n"),
+            pl.col("dev").mean().alias("mean"),
+            (pl.col("dev").std() / pl.len().sqrt()).alias("se"),
+        )
+        .filter(pl.col("n") >= 3)
+        .sort("replicate")
+    )
+    # within-flask change from one fill to the next
+    _step = _w.with_columns(
+        (pl.col("dev") - pl.col("dev").shift(1).over("flask_id")).alias("step")
+    )["step"].drop_nulls()
+    # Altair (Vega-Lite): hovering any fill highlights every fill of that flask
+    _pts = _w.select(
+        "flask_id",
+        "replicate",
+        "session_key",
+        pl.col("dev").round(2),
+    )
+    _mean = _g.with_columns(
+        (pl.col("mean") - 2 * pl.col("se")).alias("lo"),
+        (pl.col("mean") + 2 * pl.col("se")).alias("hi"),
+    )
+    _hover = alt.selection_point(
+        fields=["flask_id"], on="pointerover", nearest=True, empty=False
+    )
+    _x = alt.X(
+        "replicate:Q",
+        title="fill number (replicate)",
+        axis=alt.Axis(tickMinStep=1, format="d"),
+        scale=alt.Scale(nice=False, padding=12),
+    )
+    _y = alt.Y("dev:Q", title="V₂₀ − flask mean (µL)")
+    _tip = [
+        alt.Tooltip("flask_id:N", title="flask"),
+        alt.Tooltip("replicate:Q", title="fill"),
+        alt.Tooltip("session_key:N", title="date"),
+        alt.Tooltip("dev:Q", title="µL", format="+.1f"),
+    ]
+    _base = alt.Chart(_pts).encode(x=_x, y=_y, detail="flask_id:N")
+    _flasks = _base.mark_line(
+        color=GRAY, strokeWidth=1, opacity=0.3
+    ) + _base.mark_circle(color=GRAY, size=25, opacity=0.4).encode(
+        tooltip=_tip
+    ).add_params(_hover)
+    _hi = _base.transform_filter(_hover)
+    _highlight = _hi.mark_line(color="#eb6834", strokeWidth=2.5) + _hi.mark_circle(
+        color="#eb6834", size=80, stroke="white", strokeWidth=1.5
+    ).encode(tooltip=_tip)
+    _mb = alt.Chart(_mean).encode(x=_x)
+    _mtip = [
+        alt.Tooltip("replicate:Q", title="fill"),
+        alt.Tooltip("mean:Q", title="mean µL", format="+.1f"),
+        alt.Tooltip("se:Q", title="SE µL", format=".1f"),
+        alt.Tooltip("n:Q", title="fills"),
+    ]
+    _means = (
+        _mb.mark_rule(color=BLUE, strokeWidth=2).encode(y="lo:Q", y2="hi:Q")
+        + _mb.mark_line(color=BLUE, strokeWidth=2).encode(y="mean:Q")
+        + _mb.mark_circle(color=BLUE, size=120, opacity=1, stroke="white").encode(
+            y="mean:Q", tooltip=_mtip
+        )
+    )
+    _zero = alt.Chart().mark_rule(color=GRAY).encode(y=alt.datum(0))
+    _fig = (
+        alt.layer(_zero, _flasks, _means, _highlight)
+        .properties(
+            width="container",
+            height=380,
+            title="Within-flask deviation by fill number: hover a fill to "
+            "highlight its flask (blue: mean ± 2 SE)",
+        )
+        .configure_view(stroke=None)
+    )
     mo.vstack(
         [
             mo.md(
                 f"- by replicate number: p = {_by_rep['p_value']:.3f} "
                 f"({_by_rep['test'] or 'not testable'})\n"
                 f"- by operator: p = {_by_op['p_value']:.3f} "
-                f"({_by_op['test'] or 'not testable'})"
+                f"({_by_op['test'] or 'not testable'})\n"
+                f"- within flask, each fill differs from the previous one by "
+                f"**{_step.mean():+.1f} ± {_step.std() / len(_step) ** 0.5:.1f} µL** "
+                f"on average ({len(_step)} consecutive pairs)\n\n"
+                "In a rolling schedule (fill 1 on a box's first day, fill 2 the "
+                "next, …) fill number and date move together, so a steady "
+                "decline here and a downward drift in the session offsets "
+                "(section 6.1) can be the same thing. Re-filling flasks "
+                "calibrated earlier, on a late day, separates them."
             ),
+            _fig,
             mo.hstack([_by_rep["groups"], _by_op["groups"]], justify="start"),
         ]
     )
@@ -1438,7 +1528,225 @@ def _(BLUE, GRAY, LAYOUT, ORANGE, RED, go, mo, pl, rep, repro, sa):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ### 6.3 Balance checks and tare integrity
+    ### 6.3 Looking for the cause of session offsets
+
+    A session offset is a shift shared by every fill that day. The candidates,
+    and what each predicts:
+
+    * **water thermometer**: offset tracks a thermometer change, not the room;
+    * **room humidity**: static charge on full flasks wiped dry at low
+      humidity makes them read wrong by milligrams;
+    * **air temperature, pressure, water − air difference**: buoyancy and
+      equilibration; the air-density term would need ~100 hPa to give 15 µL;
+    * **time of day**: balance or bath warming over the day;
+    * **fill number**: in a rolling schedule the mean fill number of a day
+      is tied to its date (section 5.4);
+    * **position in the day's run**: drift within a session.
+
+    Each panel plots the session offset against that session's mean of one
+    recorded quantity, with Pearson r and its p-value. With about a dozen
+    sessions only a strong correlation (|r| ≳ 0.6) stands out, and
+    correlation is not cause: several quantities drift together over the
+    calendar. Use these to pick what to test, then test it directly.
+    """)
+    return
+
+
+@app.cell
+def _(BLUE, GRAY, LAYOUT, mo, np, pl, rep, sa):
+    from plotly.subplots import make_subplots
+    from scipy import stats as _stats
+
+    if sa is None:
+        _out = mo.md("*Session analysis not possible (section 6.1).*")
+    else:
+        _r = rep.filter(~pl.col("session_excluded")).with_columns(
+            pl.col("t_water_c", "t_air_c", "p_air_hpa", "rh_pct").cast(pl.Float64),
+        )
+        _r = _r.with_columns(
+            (pl.col("t_water_c") - pl.col("t_air_c")).alias("dT"),
+            (
+                pl.col("datetime_utc").dt.hour().cast(pl.Float64)
+                + pl.col("datetime_utc").dt.minute() / 60
+            ).alias("hour"),
+        )
+        _m = (
+            _r.group_by("session_key")
+            .agg(
+                pl.col(
+                    "t_water_c", "t_air_c", "p_air_hpa", "rh_pct", "dT", "hour"
+                ).mean(),
+                pl.col("replicate").mean().alias("fill_no"),
+            )
+            .join(
+                sa.effects.select(
+                    pl.col("session").alias("session_key"),
+                    (pl.col("offset_ml") * 1000).alias("off"),
+                    (pl.col("se_ml") * 1000).alias("se"),
+                    "status",
+                ),
+                on="session_key",
+            )
+            .sort("session_key")
+        )
+        _panels = [
+            ("rh_pct", "room RH (%)"),
+            ("t_water_c", "water temperature (°C)"),
+            ("t_air_c", "air temperature (°C)"),
+            ("dT", "water − air (°C)"),
+            ("p_air_hpa", "air pressure (hPa)"),
+            ("hour", "time of day (h UTC)"),
+            ("fill_no", "mean fill number"),
+        ]
+        _cols = 4
+        _rows = -(-len(_panels) // _cols)
+        _stat = {}
+        for _c, _ in _panels:
+            _ok = _m.filter(pl.col(_c).is_not_null() & pl.col(_c).is_not_nan())
+            _stat[_c] = (
+                _stats.pearsonr(_ok[_c], _ok["off"])
+                if _ok.height >= 3 and _ok[_c].std() > 0
+                else (np.nan, np.nan)
+            )
+        _fig = make_subplots(
+            rows=_rows,
+            cols=_cols,
+            shared_yaxes=True,
+            horizontal_spacing=0.03,
+            vertical_spacing=0.2,
+            subplot_titles=[
+                f"{_t}<br>r = {_stat[_c][0]:+.2f}, p = {_stat[_c][1]:.2g}"
+                for _c, _t in _panels
+            ],
+        )
+        _color = {"ok": BLUE, "warning": "#eb6834", "action": "#c62828"}
+        for _i, (_c, _t) in enumerate(_panels):
+            _row, _col = _i // _cols + 1, _i % _cols + 1
+            _fig.add_scatter(
+                x=_m[_c],
+                y=_m["off"],
+                error_y={"type": "data", "array": 2 * _m["se"], "thickness": 1},
+                mode="markers",
+                marker={
+                    "color": [_color.get(_s, GRAY) for _s in _m["status"]],
+                    "size": 9,
+                    "line": {"color": "white", "width": 1},
+                },
+                customdata=_m.select("session_key", "status").to_numpy(),
+                hovertemplate="%{customdata[0]} (%{customdata[1]}): "
+                f"{_t} %{{x:.2f}}, offset %{{y:+.1f}} µL<extra></extra>",
+                showlegend=False,
+                row=_row,
+                col=_col,
+            )
+            _fig.add_hline(y=0, line={"color": GRAY, "width": 1}, row=_row, col=_col)
+        # status key
+        for _s, _c in _color.items():
+            _fig.add_scatter(
+                x=[None],
+                y=[None],
+                mode="markers",
+                name=_s,
+                marker={"color": _c, "size": 9},
+            )
+        _fig.update_annotations(font_size=11)
+        _fig.update_yaxes(title_text="session offset (µL)", col=1)
+        _fig.update_layout(
+            **{
+                **LAYOUT,
+                "height": 300 * _rows,
+                "margin": {"l": 60, "r": 20, "t": 70, "b": 40},
+            },
+            title="Session offset vs session conditions (error bars ±2 SE)",
+            legend={"orientation": "h", "y": -0.08},
+        )
+
+        # drift within a session: deviation, less that session's offset, vs
+        # position in the day's run
+        _d = (
+            _r.join(
+                sa.effects.select(pl.col("session").alias("session_key"), "offset_ml"),
+                on="session_key",
+            )
+            .with_columns(
+                pl.col("datetime_utc").rank("ordinal").over("session_key").alias("pos"),
+                ((pl.col("dev_from_flask_mean_ml") - pl.col("offset_ml")) * 1000).alias(
+                    "res"
+                ),
+            )
+            .drop_nulls(["pos", "res"])
+        )
+        _fit = _stats.linregress(_d["pos"], _d["res"])
+        _b = (
+            _d.with_columns(((pl.col("pos") - 1) // 6 * 6 + 3.5).alias("bin"))
+            .group_by("bin")
+            .agg(
+                pl.col("res").mean().alias("mean"),
+                (pl.col("res").std() / pl.len().sqrt()).alias("se"),
+                pl.len().alias("n"),
+            )
+            .filter(pl.col("n") >= 5)
+            .sort("bin")
+        )
+        _f2 = make_subplots()
+        _f2.add_scatter(
+            x=_d["pos"],
+            y=_d["res"],
+            mode="markers",
+            name="one fill",
+            marker={"color": GRAY, "size": 6, "opacity": 0.4},
+            customdata=_d.select("flask_id", "session_key").to_numpy(),
+            hovertemplate="%{customdata[0]} (%{customdata[1]}), fill %{x} of the "
+            "day: %{y:+.1f} µL<extra></extra>",
+        )
+        _f2.add_scatter(
+            x=_b["bin"],
+            y=_b["mean"],
+            error_y={"type": "data", "array": 2 * _b["se"], "thickness": 2},
+            mode="lines+markers",
+            name="mean of 6 fills ± 2 SE",
+            line={"color": BLUE, "width": 2},
+            marker={"size": 10, "line": {"color": "white", "width": 2}},
+        )
+        _x = np.array([_d["pos"].min(), _d["pos"].max()], dtype=float)
+        _f2.add_scatter(
+            x=_x,
+            y=_fit.intercept + _fit.slope * _x,
+            mode="lines",
+            name="linear fit",
+            line={"color": GRAY, "width": 1.5, "dash": "dash"},
+        )
+        _f2.add_hline(y=0, line={"color": GRAY, "width": 1})
+        _f2.update_layout(
+            **LAYOUT,
+            title="Drift within the day: deviation less the session offset",
+            xaxis_title="position in the day's run (fill number of the day)",
+            yaxis_title="residual (µL)",
+            legend={"x": 0.01, "y": 0.99},
+        )
+        _out = mo.vstack(
+            [
+                _fig,
+                mo.md(
+                    f"**Within the day**, residuals change by "
+                    f"**{_fit.slope:+.2f} ± {_fit.stderr:.2f} µL per fill** "
+                    f"(p = {_fit.pvalue:.2g}), i.e. "
+                    f"{_fit.slope * (_d['pos'].max() - 1):+.1f} µL from the first "
+                    "to the last fill of a full run. A slope points to something "
+                    "that changes during the run (bath or room warming, balance "
+                    "drift, technique)."
+                ),
+                _f2,
+            ]
+        )
+    _out
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 6.4 Balance checks and tare integrity
 
     Each flask is **tared once**, dry, before its first fill, and that tare is
     used for every fill. The session fit cannot see two kinds of tare error:
@@ -1520,7 +1828,7 @@ def _(csv_path, pl):
 
 
 @app.cell
-def _(LAYOUT, GRAY, checks, checks_path, go, mo, pl):
+def _(GRAY, LAYOUT, checks, checks_path, go, mo, pl):
     if checks is None:
         _out = mo.md(
             f"*No balance checks (`{checks_path.name}`) for flasks in this file.*"
@@ -1884,8 +2192,8 @@ def _(
     LAYOUT,
     O2_TARGET_PCT,
     ORANGE,
-    RED,
     REAGENT_ML,
+    RED,
     go,
     mo,
     np,
