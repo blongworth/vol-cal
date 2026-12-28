@@ -6,9 +6,9 @@ app = marimo.App(width="medium", app_title="Winkler flask calibration")
 
 @app.cell
 def _():
+    import altair as alt
     import marimo as mo
     import numpy as np
-    import plotly.graph_objects as go
     import polars as pl
 
     from vol_cal.density import (
@@ -41,18 +41,15 @@ def _():
     # the reagent volume (MnCl2 + NaI/NaOH) that displaces sample, mL
     O2_TARGET_PCT = 0.1
     REAGENT_ML = 2.0
-    LAYOUT = {
-        "template": "plotly_white",
-        "height": 380,
-        "margin": {"l": 60, "r": 20, "t": 50, "b": 50},
-        "font": {"size": 13},
-    }
+    # Altair: chart height (px), and a filled 'x' marker for flagged points
+    CHART_H = 380
+    X_SHAPE = "M-1,-.6L-.6,-1L0,-.4L.6,-1L1,-.6L.4,0L1,.6L.6,1L0,.4L-.6,1L-1,.6L-.4,0Z"
     return (
         ALPHA_BOROSILICATE,
         BLUE,
+        CHART_H,
         Config,
         GRAY,
-        LAYOUT,
         O2_TARGET_PCT,
         ORANGE,
         REAGENT_ML,
@@ -60,14 +57,15 @@ def _():
         RHO_S_DEFAULT,
         TypeB,
         ValidationError,
+        X_SHAPE,
         air_density_cipm2007,
         air_density_jones,
         air_saturation_correction,
+        alt,
         analyze_sessions,
         calibrate,
         combined_type_b,
         effect_test,
-        go,
         mo,
         monte_carlo,
         np,
@@ -532,30 +530,82 @@ def _(air_saturation_correction, mo, v_nom, water_density_tanaka):
 
 
 @app.cell
-def _(BLUE, LAYOUT, ORANGE, go, np, water_density, water_density_tanaka):
+def _(
+    BLUE,
+    CHART_H,
+    GRAY,
+    ORANGE,
+    alt,
+    np,
+    pl,
+    water_density,
+    water_density_tanaka,
+):
     _t = np.linspace(15, 30, 151)
-    _fig = go.Figure()
-    _fig.add_scatter(
-        x=_t,
-        y=water_density_tanaka(_t),
-        name="air-free",
-        line={"color": BLUE, "width": 2},
+    _kinds = ["air-free", "air-saturated"]
+    _d = pl.concat(
+        [
+            pl.DataFrame(
+                {"t": _t, "rho": water_density_tanaka(_t), "water": _kinds[0]}
+            ),
+            pl.DataFrame(
+                {
+                    "t": _t,
+                    "rho": water_density(_t, air_saturated=True),
+                    "water": _kinds[1],
+                }
+            ),
+        ]
     )
-    _fig.add_scatter(
-        x=_t,
-        y=water_density(_t, air_saturated=True),
-        name="air-saturated",
-        line={"color": ORANGE, "width": 2, "dash": "dash"},
+    # hover anywhere: rule + tooltip at the nearest temperature
+    _hover = alt.selection_point(
+        fields=["t"], on="pointerover", nearest=True, empty=False
     )
-    _fig.update_layout(
-        **LAYOUT,
-        title="Water density (Tanaka 2001)",
-        xaxis_title="Water temperature (°C)",
-        yaxis_title="ρ_w (kg m⁻³)",
-        hovermode="x unified",
-        legend={"x": 0.02, "y": 0.05},
+    _base = alt.Chart(_d).encode(
+        x=alt.X(
+            "t:Q", title="Water temperature (°C)", scale=alt.Scale(zero=False)
+        ),
+        y=alt.Y("rho:Q", title="ρ_w (kg m⁻³)", scale=alt.Scale(zero=False)),
+        color=alt.Color(
+            "water:N",
+            scale=alt.Scale(domain=_kinds, range=[BLUE, ORANGE]),
+            legend=alt.Legend(title=None, orient="bottom-left"),
+        ),
     )
-    _fig
+    _lines = _base.mark_line(strokeWidth=2).encode(
+        strokeDash=alt.StrokeDash(
+            "water:N",
+            scale=alt.Scale(domain=_kinds, range=[[1, 0], [6, 4]]),
+            legend=None,
+        )
+    )
+    _pts = (
+        _base.mark_circle(size=50)
+        .encode(
+            opacity=alt.condition(_hover, alt.value(1), alt.value(0)),
+            tooltip=[
+                alt.Tooltip("water:N"),
+                alt.Tooltip("t:Q", title="°C", format=".1f"),
+                alt.Tooltip("rho:Q", title="kg m⁻³", format=".3f"),
+            ],
+        )
+        .add_params(_hover)
+    )
+    _rule = (
+        alt.Chart(_d)
+        .mark_rule(color=GRAY)
+        .encode(x="t:Q")
+        .transform_filter(_hover)
+    )
+    (
+        alt.layer(_lines, _pts, _rule)
+        .properties(
+            width="container",
+            height=CHART_H,
+            title="Water density (Tanaka 2001)",
+        )
+        .configure_view(stroke=None)
+    )
     return
 
 
@@ -770,7 +820,7 @@ def _(mo):
 
 
 @app.cell
-def _(GRAY, LAYOUT, flasks, go, mo, pl, rep):
+def _(CHART_H, GRAY, X_SHAPE, alt, flasks, mo, pl, rep):
     _s_p = flasks["pooled_sd_ml"][0]
     _dof = flasks["pooled_dof"][0]
     _fl = flasks.select("flask_id", "qc_pass")
@@ -780,45 +830,82 @@ def _(GRAY, LAYOUT, flasks, go, mo, pl, rep):
     # one discrete colour per date, cycling through six hues in date order, so
     # each date differs from the five dates either side of it (a box's fills
     # span neighbouring dates)
-    _palette = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"]
+    _palette = [
+        "#257de0",
+        "#f47230",
+        "#00b894",
+        "#f2a600",
+        "#ee7fac",
+        "#008a17",
+    ]
     _dates = sorted(_d["date"].unique())
-    _fig = go.Figure()
-    for _i, _date in enumerate(_dates):
-        _sub = _d.filter(pl.col("date") == _date)
-        _fig.add_scatter(
-            x=_sub["flask_id"],
-            y=_sub["dev_from_flask_mean_ml"],
-            mode="markers",
-            name=_date[5:] if _date[:4].isdigit() else _date,
-            marker={
-                "color": _palette[_i % len(_palette)],
-                "size": 9,
-                "symbol": ["circle" if _ok else "x" for _ok in _sub["qc_pass"]],
-                "line": {"color": "white", "width": 1},
-            },
-            customdata=_sub.select("replicate", "operator", "date").to_numpy(),
-            hovertemplate="%{x} rep %{customdata[0]} (%{customdata[1]}, "
-            "%{customdata[2]}): %{y:+.4f} mL<extra></extra>",
-        )
-    # shape key: circle = flask passes QC, x = flask flagged
-    for _sym, _name in [("circle", "flask passes QC"), ("x", "flask flagged")]:
-        _fig.add_scatter(
-            x=[None],
-            y=[None],
-            mode="markers",
-            name=_name,
-            marker={"color": GRAY, "size": 9, "symbol": _sym},
-            legendgroup="qc",
-        )
-    for _k in (-2, 2):
-        _fig.add_hline(y=_k * _s_p, line={"color": GRAY, "width": 1, "dash": "dot"})
-    _fig.update_layout(
-        **LAYOUT,
-        title="Replicate deviation from each flask's mean (dotted: ±2 s_p)",
-        yaxis_title="V₂₀ − flask mean (mL)",
-        legend={"orientation": "h", "y": -0.22, "title": {"text": "fill date"}},
+    _label = {_x: _x[5:] if _x[:4].isdigit() else _x for _x in _dates}
+    if len(set(_label.values())) < len(_label):  # same mm-dd in two years
+        _label = {_x: _x for _x in _dates}
+    _labels = [_label[_x] for _x in _dates]
+    _qc = ["flask passes QC", "flask flagged"]
+    _d = _d.select(
+        "flask_id",
+        "replicate",
+        "operator",
+        "date",
+        pl.col("date").replace_strict(_label).alias("fill date"),
+        pl.when(pl.col("qc_pass"))
+        .then(pl.lit(_qc[0]))
+        .otherwise(pl.lit(_qc[1]))
+        .alias("qc"),
+        pl.col("dev_from_flask_mean_ml").round(4).alias("dev"),
     )
-    _fig.update_layout(height=LAYOUT["height"] + 80)
+    _pts = (
+        alt.Chart(_d)
+        .mark_point(
+            filled=True, size=80, opacity=1, stroke="white", strokeWidth=1
+        )
+        .encode(
+            x=alt.X(
+                "flask_id:N", title=None, axis=alt.Axis(labelOverlap=True)
+            ),
+            y=alt.Y("dev:Q", title="V₂₀ − flask mean (mL)"),
+            color=alt.Color(
+                "fill date:N",
+                scale=alt.Scale(
+                    domain=_labels,
+                    range=[
+                        _palette[_i % len(_palette)]
+                        for _i in range(len(_labels))
+                    ],
+                ),
+                legend=alt.Legend(orient="bottom", columns=10),
+            ),
+            # shape key: circle = flask passes QC, x = flask flagged
+            shape=alt.Shape(
+                "qc:N",
+                scale=alt.Scale(domain=_qc, range=["circle", X_SHAPE]),
+                legend=alt.Legend(title=None, orient="bottom"),
+            ),
+            tooltip=[
+                alt.Tooltip("flask_id:N", title="flask"),
+                alt.Tooltip("replicate:Q", title="rep"),
+                alt.Tooltip("operator:N"),
+                alt.Tooltip("date:N"),
+                alt.Tooltip("dev:Q", title="mL", format="+.4f"),
+            ],
+        )
+    )
+    _lims = (
+        alt.Chart(pl.DataFrame({"y": [-2 * _s_p, 2 * _s_p]}))
+        .mark_rule(color=GRAY, strokeDash=[2, 3])
+        .encode(y="y:Q")
+    )
+    _fig = (
+        alt.layer(_lims, _pts)
+        .properties(
+            width="container",
+            height=CHART_H,
+            title="Replicate deviation from each flask's mean (dotted: ±2 s_p)",
+        )
+        .configure_view(stroke=None)
+    )
     _v = rep["v20_ml"].mean()
     mo.vstack(
         [
@@ -898,13 +985,13 @@ def _(mo):
 @app.cell
 def _(
     BLUE,
+    CHART_H,
     GRAY,
-    LAYOUT,
     ORANGE,
+    alt,
     c_t,
     fill_dev,
     fill_dof,
-    go,
     mo,
     np,
     pl,
@@ -949,55 +1036,96 @@ def _(
         )
 
         _x = np.linspace(fill_dev["d_tw"].min(), fill_dev["d_tw"].max(), 2)
-        _fig = go.Figure()
-        _fig.add_scatter(
-            x=fill_dev["d_tw"],
-            y=fill_dev["d_raw"],
-            mode="markers",
-            name="raw net mass (mL-equiv.)",
-            marker={"color": ORANGE, "size": 9, "symbol": "circle-open"},
-            customdata=fill_dev.select("flask_id", "replicate").to_numpy(),
-            hovertemplate="%{customdata[0]} rep %{customdata[1]}: "
-            "ΔT %{x:+.2f} °C, %{y:+.4f} mL<extra>raw</extra>",
-        )
-        _fig.add_scatter(
-            x=fill_dev["d_tw"],
-            y=fill_dev["d_v20"],
-            mode="markers",
-            name="V₂₀ after temperature correction",
-            marker={"color": BLUE, "size": 9},
-            customdata=fill_dev.select("flask_id", "replicate").to_numpy(),
-            hovertemplate="%{customdata[0]} rep %{customdata[1]}: "
-            "ΔT %{x:+.2f} °C, %{y:+.4f} mL<extra>corrected</extra>",
-        )
-        _fig.add_scatter(
-            x=_x,
-            y=-c_t * _x,
-            mode="lines",
-            name=f"water density physics ({-c_t:.3f} mL/°C)",
-            line={"color": GRAY, "width": 1.5, "dash": "dash"},
-            hoverinfo="skip",
-        )
+        _n_raw = "raw net mass (mL-equiv.)"
+        _n_cor = "V₂₀ after temperature correction"
+        _n_phys = f"water density physics ({-c_t:.3f} mL/°C)"
         # fitted within-flask slopes (regression through the origin, as above)
-        for (_b, _se), _color, _what in [
-            (slope_raw, ORANGE, "raw"),
-            (slope_cor, BLUE, "corrected"),
-        ]:
-            _fig.add_scatter(
-                x=_x,
-                y=_b * _x,
-                mode="lines",
-                name=f"fit, {_what} ({_b:+.4f} ± {_se:.4f} mL/°C)",
-                line={"color": _color, "width": 2},
-                hovertemplate=f"fit, {_what}: {_b:+.4f} ± {_se:.4f} mL/°C"
-                "<extra></extra>",
+        _n_fr = f"fit, raw ({slope_raw[0]:+.4f} ± {slope_raw[1]:.4f} mL/°C)"
+        _n_fc = (
+            f"fit, corrected ({slope_cor[0]:+.4f} ± {slope_cor[1]:.4f} mL/°C)"
+        )
+        _color = alt.Color(
+            "series:N",
+            scale=alt.Scale(
+                domain=[_n_raw, _n_cor, _n_phys, _n_fr, _n_fc],
+                range=[ORANGE, BLUE, GRAY, ORANGE, BLUE],
+            ),
+            legend=alt.Legend(
+                title=None,
+                orient="bottom-left",
+                fillColor="rgba(255,255,255,0.7)",
+                labelLimit=0,
+            ),
+        )
+        _pts = pl.concat(
+            [
+                fill_dev.select(
+                    "flask_id",
+                    "replicate",
+                    pl.col("d_tw").alias("x"),
+                    pl.col(_c).alias("y"),
+                    pl.lit(_n).alias("series"),
+                )
+                for _c, _n in [("d_raw", _n_raw), ("d_v20", _n_cor)]
+            ]
+        )
+        _lines = pl.DataFrame(
+            {
+                "x": np.tile(_x, 3),
+                "y": np.concatenate(
+                    [-c_t * _x, slope_raw[0] * _x, slope_cor[0] * _x]
+                ),
+                "series": np.repeat([_n_phys, _n_fr, _n_fc], 2),
+            }
+        )
+        _xe = alt.X("x:Q", title="water temperature − flask mean (°C)")
+        _ye = alt.Y("y:Q", title="deviation from flask mean (mL)")
+        _tip = [
+            alt.Tooltip("flask_id:N", title="flask"),
+            alt.Tooltip("replicate:Q", title="rep"),
+            alt.Tooltip("x:Q", title="ΔT °C", format="+.2f"),
+            alt.Tooltip("y:Q", title="mL", format="+.4f"),
+            alt.Tooltip("series:N"),
+        ]
+        _pb = alt.Chart(_pts).encode(x=_xe, y=_ye, color=_color, tooltip=_tip)
+        _fig = (
+            alt.layer(
+                _pb.transform_filter(alt.datum.series == _n_raw).mark_point(
+                    filled=False, size=80, strokeWidth=1.5
+                ),
+                _pb.transform_filter(alt.datum.series == _n_cor).mark_circle(
+                    size=80, opacity=1
+                ),
+                alt.Chart(_lines)
+                .mark_line()
+                .encode(
+                    x="x:Q",
+                    y="y:Q",
+                    color=_color,
+                    strokeDash=alt.StrokeDash(
+                        "series:N",
+                        scale=alt.Scale(
+                            domain=[_n_phys, _n_fr, _n_fc],
+                            range=[[6, 4], [1, 0], [1, 0]],
+                        ),
+                        legend=None,
+                    ),
+                    strokeWidth=alt.StrokeWidth(
+                        "series:N",
+                        scale=alt.Scale(
+                            domain=[_n_phys, _n_fr, _n_fc], range=[1.5, 2, 2]
+                        ),
+                        legend=None,
+                    ),
+                ),
             )
-        _fig.update_layout(
-            **LAYOUT,
-            title="Fill-to-fill deviations vs water-temperature deviation (within flask)",
-            xaxis_title="water temperature − flask mean (°C)",
-            yaxis_title="deviation from flask mean (mL)",
-            legend={"x": 0.01, "y": 0.01, "bgcolor": "rgba(255,255,255,0.7)"},
+            .properties(
+                width="container",
+                height=CHART_H,
+                title="Fill-to-fill deviations vs water-temperature deviation "
+                "(within flask)",
+            )
+            .configure_view(stroke=None)
         )
         _out = mo.vstack(
             [
@@ -1052,13 +1180,13 @@ def _(mo):
 
 
 @app.cell
-def _(BLUE, GRAY, effect_test, flasks, mo, pl, rep):
-    import altair as alt
-
+def _(BLUE, GRAY, alt, effect_test, flasks, mo, pl, rep):
     # leave out the same outlier flasks as the pooled statistics, so a known bad
     # fill does not masquerade as an order/operator effect
     _excl = [x for x in flasks["pooled_excludes"][0].split(", ") if x]
-    _good = rep.filter(~pl.col("flask_id").is_in(_excl) & ~pl.col("session_excluded"))
+    _good = rep.filter(
+        ~pl.col("flask_id").is_in(_excl) & ~pl.col("session_excluded")
+    )
     _by_rep = effect_test(_good, "replicate")
     _by_op = effect_test(_good, "operator")
     # within flask: each flask's fills as deviations from its own mean, µL,
@@ -1116,7 +1244,9 @@ def _(BLUE, GRAY, effect_test, flasks, mo, pl, rep):
         tooltip=_tip
     ).add_params(_hover)
     _hi = _base.transform_filter(_hover)
-    _highlight = _hi.mark_line(color="#eb6834", strokeWidth=2.5) + _hi.mark_circle(
+    _highlight = _hi.mark_line(
+        color="#eb6834", strokeWidth=2.5
+    ) + _hi.mark_circle(
         color="#eb6834", size=80, stroke="white", strokeWidth=1.5
     ).encode(tooltip=_tip)
     _mb = alt.Chart(_mean).encode(x=_x)
@@ -1129,9 +1259,9 @@ def _(BLUE, GRAY, effect_test, flasks, mo, pl, rep):
     _means = (
         _mb.mark_rule(color=BLUE, strokeWidth=2).encode(y="lo:Q", y2="hi:Q")
         + _mb.mark_line(color=BLUE, strokeWidth=2).encode(y="mean:Q")
-        + _mb.mark_circle(color=BLUE, size=120, opacity=1, stroke="white").encode(
-            y="mean:Q", tooltip=_mtip
-        )
+        + _mb.mark_circle(
+            color=BLUE, size=120, opacity=1, stroke="white"
+        ).encode(y="mean:Q", tooltip=_mtip)
     )
     _zero = alt.Chart().mark_rule(color=GRAY).encode(y=alt.datum(0))
     _fig = (
@@ -1179,7 +1309,7 @@ def _(mo):
 
 
 @app.cell
-def _(BLUE, LAYOUT, cfg, go, mo, pl, rep, sensitivity_budget):
+def _(BLUE, CHART_H, alt, cfg, mo, pl, rep, sensitivity_budget):
     # a typical fill: the one closest to the median V20 among the fills in use
     _in = rep.filter(~pl.col("session_excluded"))
     _r = _in.sort((pl.col("v20_ml") - pl.col("v20_ml").median()).abs()).row(
@@ -1199,20 +1329,26 @@ def _(BLUE, LAYOUT, cfg, go, mo, pl, rep, sensitivity_budget):
         "air_method": cfg.air_method,
     }
     budget = sensitivity_budget(nominal_inputs, cfg.typeb, **budget_kw)
-    _b = budget.sort("contribution_ml")
-    _fig = go.Figure(
-        go.Bar(
-            x=_b["contribution_ml"],
-            y=_b["component"],
-            orientation="h",
-            marker={"color": BLUE},
-            hovertemplate="%{y}: %{x:.5f} mL<extra></extra>",
+    _fig = (
+        alt.Chart(budget.select("component", "contribution_ml"))
+        .mark_bar(color=BLUE)
+        .encode(
+            x=alt.X(
+                "contribution_ml:Q",
+                title="Standard uncertainty contribution (mL)",
+            ),
+            y=alt.Y("component:N", title=None, sort="-x"),
+            tooltip=[
+                alt.Tooltip("component:N"),
+                alt.Tooltip("contribution_ml:Q", title="mL", format=".5f"),
+            ],
         )
-    )
-    _fig.update_layout(
-        **{**LAYOUT, "height": 420},
-        title="Type B budget: contribution |cᵢ|·u(xᵢ) per component",
-        xaxis_title="Standard uncertainty contribution (mL)",
+        .properties(
+            width="container",
+            height=CHART_H + 40,
+            title="Type B budget: contribution |cᵢ|·u(xᵢ) per component",
+        )
+        .configure_view(stroke=None)
     )
     mo.vstack([budget, _fig])
     return budget, budget_kw, nominal_inputs
@@ -1221,16 +1357,17 @@ def _(BLUE, LAYOUT, cfg, go, mo, pl, rep, sensitivity_budget):
 @app.cell
 def _(
     BLUE,
-    LAYOUT,
+    CHART_H,
     ORANGE,
+    alt,
     budget_kw,
     cfg,
     combined_type_b,
-    go,
     mo,
     monte_carlo,
     nominal_inputs,
     np,
+    pl,
 ):
     _mc = monte_carlo(nominal_inputs, cfg.typeb, n=20_000, seed=1, **budget_kw)
     _u_gum = combined_type_b(nominal_inputs, cfg.typeb, **budget_kw)
@@ -1238,22 +1375,52 @@ def _(
     _pdf = np.exp(-0.5 * ((_x - _mc.mean()) / _u_gum) ** 2) / (
         _u_gum * np.sqrt(2 * np.pi)
     )
-    _fig = go.Figure()
-    _fig.add_histogram(
-        x=_mc,
-        histnorm="probability density",
-        name="Monte Carlo",
-        marker={"color": BLUE},
+    # bin here: 20 000 raw draws are too many to send to the browser
+    _dens, _edges = np.histogram(_mc, bins=60, density=True)
+    _hist = pl.DataFrame(
+        {
+            "lo": _edges[:-1],
+            "hi": _edges[1:],
+            "density": _dens,
+            "series": "Monte Carlo",
+        }
     )
-    _fig.add_scatter(
-        x=_x, y=_pdf, name="GUM normal", line={"color": ORANGE, "width": 2}
+    _curve = pl.DataFrame({"v": _x, "density": _pdf, "series": "GUM normal"})
+    _color = alt.Color(
+        "series:N",
+        scale=alt.Scale(
+            domain=["Monte Carlo", "GUM normal"], range=[BLUE, ORANGE]
+        ),
+        legend=alt.Legend(title=None, orient="top-right"),
     )
-    _fig.update_layout(
-        **LAYOUT,
-        title="Monte Carlo check of the GUM propagation (Type B only)",
-        xaxis_title="V₂₀ (mL)",
-        yaxis_title="density",
-        bargap=0.02,
+    _bars = (
+        alt.Chart(_hist)
+        .mark_bar(stroke="white", strokeWidth=0.5)
+        .encode(
+            x=alt.X("lo:Q", title="V₂₀ (mL)", scale=alt.Scale(zero=False)),
+            x2="hi:Q",
+            y=alt.Y("density:Q", title="density"),
+            color=_color,
+            tooltip=[
+                alt.Tooltip("lo:Q", title="from mL", format=".4f"),
+                alt.Tooltip("hi:Q", title="to mL", format=".4f"),
+                alt.Tooltip("density:Q", format=".1f"),
+            ],
+        )
+    )
+    _line = (
+        alt.Chart(_curve)
+        .mark_line(strokeWidth=2)
+        .encode(x="v:Q", y="density:Q", color=_color)
+    )
+    _fig = (
+        alt.layer(_bars, _line)
+        .properties(
+            width="container",
+            height=CHART_H,
+            title="Monte Carlo check of the GUM propagation (Type B only)",
+        )
+        .configure_view(stroke=None)
     )
     mo.vstack(
         [
@@ -1292,7 +1459,7 @@ def _(mo):
 
 
 @app.cell
-def _(BLUE, LAYOUT, ORANGE, flasks, go, mo, pl, sa):
+def _(BLUE, ORANGE, alt, flasks, mo, pl, sa):
     _ab = (
         flasks.select("flask_id", "n", "sd_ml", "u_typeA_ml", "u_typeB_ml")
         .with_columns(
@@ -1306,7 +1473,6 @@ def _(BLUE, LAYOUT, ORANGE, flasks, go, mo, pl, sa):
                 pl.col("sd_ml") / pl.col("u_typeB_ml")
             ),
         )
-        .sort("flask_id", descending=True)  # top-to-bottom in the bar chart
     )
     _u_b = float(flasks["u_typeB_ml"].median())
     _lab = [("pooled repeatability $s_p$", flasks["pooled_sd_ml"][0])]
@@ -1316,25 +1482,47 @@ def _(BLUE, LAYOUT, ORANGE, flasks, go, mo, pl, sa):
         f"| {name} | {s_:.4f} mL | {s_ / _u_b:.1f} |" for name, s_ in _lab
     )
 
-    _fig = go.Figure()
-    for _col, _name, _color in [
-        ("share_a", "Type A (repeat fills)", BLUE),
-        ("share_b", "Type B (instruments, formulas)", ORANGE),
-    ]:
-        _fig.add_bar(
-            y=_ab["flask_id"],
-            x=_ab[_col],
-            orientation="h",
-            name=_name,
-            marker={"color": _color, "line": {"color": "white", "width": 2}},
-            hovertemplate="%{y}: %{x:.1f} % of variance<extra>" + _name + "</extra>",
+    _kinds = ["Type A (repeat fills)", "Type B (instruments, formulas)"]
+    _long = _ab.unpivot(
+        index="flask_id",
+        on=["share_a", "share_b"],
+        variable_name="kind",
+        value_name="share",
+    ).with_columns(
+        pl.col("kind").replace_strict(
+            {"share_a": _kinds[0], "share_b": _kinds[1]}
+        ),
+        pl.col("share").round(1),
+    )
+    _fig = (
+        alt.Chart(_long)
+        .mark_bar(stroke="white", strokeWidth=2)
+        .encode(
+            x=alt.X(
+                "share:Q",
+                title="% of u_c²",
+                stack="zero",
+                scale=alt.Scale(domain=[0, 100]),
+            ),
+            y=alt.Y("flask_id:N", title=None, sort="ascending"),
+            color=alt.Color(
+                "kind:N",
+                scale=alt.Scale(domain=_kinds, range=[BLUE, ORANGE]),
+                legend=alt.Legend(title=None, orient="bottom"),
+            ),
+            order=alt.Order("kind:N"),  # Type A on the left
+            tooltip=[
+                alt.Tooltip("flask_id:N", title="flask"),
+                alt.Tooltip("kind:N", title="type"),
+                alt.Tooltip("share:Q", title="% of variance", format=".1f"),
+            ],
         )
-    _fig.update_layout(
-        **{**LAYOUT, "height": max(300, 22 * _ab.height + 120)},
-        barmode="stack",
-        title="Share of each flask's variance u_c²",
-        xaxis={"title": "% of u_c²", "range": [0, 100]},
-        legend={"orientation": "h", "y": -0.15},
+        .properties(
+            width="container",
+            height=max(180, 22 * _ab.height),
+            title="Share of each flask's variance u_c²",
+        )
+        .configure_view(stroke=None)
     )
     mo.vstack(
         [
@@ -1436,7 +1624,7 @@ def _(np, pl, rep, sa):
 
 
 @app.cell
-def _(BLUE, GRAY, LAYOUT, ORANGE, RED, go, mo, pl, rep, repro, sa):
+def _(BLUE, CHART_H, GRAY, ORANGE, RED, X_SHAPE, alt, mo, pl, rep, repro, sa):
     if sa is None:
         _out = mo.callout(
             "Session analysis not possible: it needs at least two sessions linked "
@@ -1445,37 +1633,57 @@ def _(BLUE, GRAY, LAYOUT, ORANGE, RED, go, mo, pl, rep, repro, sa):
         )
     else:
         _e = sa.effects
-        _fig = go.Figure()
-        for _status, _color, _symbol in [
-            ("ok", BLUE, "circle"),
-            ("warning", ORANGE, "diamond"),
-            ("action", RED, "x"),
-        ]:
-            _sub = _e.filter(pl.col("status") == _status)
-            if _sub.height == 0:
-                continue
-            _fig.add_scatter(
-                x=_sub["session"],
-                y=_sub["offset_ml"],
-                error_y={
-                    "type": "data",
-                    "array": 2 * _sub["se_ml"],
-                    "thickness": 1.5,
-                },
-                mode="markers",
-                name=_status,
-                marker={"color": _color, "size": 11, "symbol": _symbol},
-                customdata=_sub.select("se_ml", "z", "n_flasks").to_numpy(),
-                hovertemplate="%{x}: %{y:+.4f} mL (SE %{customdata[0]:.4f}, "
-                "z %{customdata[1]:.1f}, %{customdata[2]} flasks)<extra></extra>",
+        _st = ["ok", "warning", "action"]
+        _p = _e.select(
+            "session",
+            "offset_ml",
+            "se_ml",
+            "z",
+            "n_flasks",
+            "status",
+            (pl.col("offset_ml") - 2 * pl.col("se_ml")).alias("lo"),
+            (pl.col("offset_ml") + 2 * pl.col("se_ml")).alias("hi"),
+        )
+        _base = alt.Chart(_p).encode(
+            x=alt.X("session:N", title="session", sort=None),
+            color=alt.Color(
+                "status:N",
+                scale=alt.Scale(domain=_st, range=[BLUE, ORANGE, RED]),
+                legend=alt.Legend(title=None),
+            ),
+        )
+        _fig = (
+            alt.layer(
+                alt.Chart().mark_rule(color=GRAY).encode(y=alt.datum(0)),
+                _base.mark_rule(strokeWidth=1.5).encode(
+                    y=alt.Y("lo:Q", title="offset (mL)"), y2="hi:Q"
+                ),
+                _base.mark_point(filled=True, size=110, opacity=1).encode(
+                    y="offset_ml:Q",
+                    shape=alt.Shape(
+                        "status:N",
+                        scale=alt.Scale(
+                            domain=_st, range=["circle", "diamond", X_SHAPE]
+                        ),
+                        legend=alt.Legend(title=None),
+                    ),
+                    tooltip=[
+                        alt.Tooltip("session:N"),
+                        alt.Tooltip(
+                            "offset_ml:Q", title="offset mL", format="+.4f"
+                        ),
+                        alt.Tooltip("se_ml:Q", title="SE mL", format=".4f"),
+                        alt.Tooltip("z:Q", format=".1f"),
+                        alt.Tooltip("n_flasks:Q", title="flasks"),
+                    ],
+                ),
             )
-        _fig.add_hline(y=0, line={"color": GRAY, "width": 1})
-        _fig.update_layout(
-            **LAYOUT,
-            title="Session offsets (error bars ±2 SE)",
-            xaxis_title="session",
-            yaxis_title="offset (mL)",
-            xaxis={"type": "category"},
+            .properties(
+                width="container",
+                height=CHART_H,
+                title="Session offsets (error bars ±2 SE)",
+            )
+            .configure_view(stroke=None)
         )
         _bad = _e.filter(pl.col("status") == "action")["session"].to_list()
         _hint = (
@@ -1505,7 +1713,10 @@ def _(BLUE, GRAY, LAYOUT, ORANGE, RED, go, mo, pl, rep, repro, sa):
     """
                 ),
                 mo.callout(
-                    mo.md(f"Session(s) **{', '.join(_bad)}** out of control." + _hint),
+                    mo.md(
+                        f"Session(s) **{', '.join(_bad)}** out of control."
+                        + _hint
+                    ),
                     kind="danger",
                 )
                 if _bad
@@ -1553,15 +1764,16 @@ def _(mo):
 
 
 @app.cell
-def _(BLUE, GRAY, LAYOUT, mo, np, pl, rep, sa):
-    from plotly.subplots import make_subplots
+def _(BLUE, CHART_H, GRAY, ORANGE, RED, alt, mo, np, pl, rep, sa):
     from scipy import stats as _stats
 
     if sa is None:
         _out = mo.md("*Session analysis not possible (section 6.1).*")
     else:
         _r = rep.filter(~pl.col("session_excluded")).with_columns(
-            pl.col("t_water_c", "t_air_c", "p_air_hpa", "rh_pct").cast(pl.Float64),
+            pl.col("t_water_c", "t_air_c", "p_air_hpa", "rh_pct").cast(
+                pl.Float64
+            ),
         )
         _r = _r.with_columns(
             (pl.col("t_water_c") - pl.col("t_air_c")).alias("dT"),
@@ -1608,71 +1820,93 @@ def _(BLUE, GRAY, LAYOUT, mo, np, pl, rep, sa):
                 if _ok.height >= 3 and _ok[_c].std() > 0
                 else (np.nan, np.nan)
             )
-        _fig = make_subplots(
-            rows=_rows,
-            cols=_cols,
-            shared_yaxes=True,
-            horizontal_spacing=0.03,
-            vertical_spacing=0.2,
-            subplot_titles=[
-                f"{_t}<br>r = {_stat[_c][0]:+.2f}, p = {_stat[_c][1]:.2g}"
-                for _c, _t in _panels
-            ],
+        _color = {"ok": BLUE, "warning": ORANGE, "action": RED}
+        _cs = alt.Color(
+            "status:N",
+            scale=alt.Scale(domain=list(_color), range=list(_color.values())),
+            legend=alt.Legend(title=None, orient="bottom"),
         )
-        _color = {"ok": BLUE, "warning": "#eb6834", "action": "#c62828"}
-        for _i, (_c, _t) in enumerate(_panels):
-            _row, _col = _i // _cols + 1, _i % _cols + 1
-            _fig.add_scatter(
-                x=_m[_c],
-                y=_m["off"],
-                error_y={"type": "data", "array": 2 * _m["se"], "thickness": 1},
-                mode="markers",
-                marker={
-                    "color": [_color.get(_s, GRAY) for _s in _m["status"]],
-                    "size": 9,
-                    "line": {"color": "white", "width": 1},
-                },
-                customdata=_m.select("session_key", "status").to_numpy(),
-                hovertemplate="%{customdata[0]} (%{customdata[1]}): "
-                f"{_t} %{{x:.2f}}, offset %{{y:+.1f}} µL<extra></extra>",
-                showlegend=False,
-                row=_row,
-                col=_col,
+        # panel header: two lines, split at "|"
+        _title = {
+            _c: f"{_t}|r = {_stat[_c][0]:+.2f}, p = {_stat[_c][1]:.2g}"
+            for _c, _t in _panels
+        }
+        _long = (
+            _m.unpivot(
+                index=["session_key", "off", "se", "status"],
+                on=[_c for _c, _ in _panels],
+                variable_name="var",
+                value_name="value",
             )
-            _fig.add_hline(y=0, line={"color": GRAY, "width": 1}, row=_row, col=_col)
-        # status key
-        for _s, _c in _color.items():
-            _fig.add_scatter(
-                x=[None],
-                y=[None],
-                mode="markers",
-                name=_s,
-                marker={"color": _c, "size": 9},
+            .filter(
+                pl.col("value").is_not_null() & pl.col("value").is_not_nan()
             )
-        _fig.update_annotations(font_size=11)
-        _fig.update_yaxes(title_text="session offset (µL)", col=1)
-        _fig.update_layout(
-            **{
-                **LAYOUT,
-                "height": 300 * _rows,
-                "margin": {"l": 60, "r": 20, "t": 70, "b": 40},
-            },
-            title="Session offset vs session conditions (error bars ±2 SE)",
-            legend={"orientation": "h", "y": -0.08},
+            .with_columns(
+                pl.col("var").replace_strict(_title).alias("panel"),
+                (pl.col("off") - 2 * pl.col("se")).alias("lo"),
+                (pl.col("off") + 2 * pl.col("se")).alias("hi"),
+            )
+        )
+        _base = alt.Chart().encode(
+            x=alt.X("value:Q", title=None, scale=alt.Scale(zero=False)),
+            color=_cs,
+        )
+        _fig = (
+            alt.layer(
+                alt.Chart().mark_rule(color=GRAY).encode(y=alt.datum(0)),
+                _base.mark_rule(strokeWidth=1).encode(
+                    y=alt.Y("lo:Q", title="session offset (µL)"), y2="hi:Q"
+                ),
+                _base.mark_circle(
+                    size=70, opacity=1, stroke="white", strokeWidth=1
+                ).encode(
+                    y="off:Q",
+                    tooltip=[
+                        alt.Tooltip("session_key:N", title="session"),
+                        alt.Tooltip("status:N"),
+                        alt.Tooltip("value:Q", format=".2f"),
+                        alt.Tooltip("off:Q", title="offset µL", format="+.1f"),
+                    ],
+                ),
+                data=_long,
+            )
+            .properties(width=170, height=200)
+            .facet(
+                facet=alt.Facet(
+                    "panel:N",
+                    sort=[_title[_c] for _c, _ in _panels],
+                    title=None,
+                    header=alt.Header(
+                        labelExpr="split(datum.value, '|')", labelFontSize=11
+                    ),
+                ),
+                columns=4,
+            )
+            .resolve_scale(x="independent")
+            .properties(
+                title="Session offset vs session conditions (error bars ±2 SE)"
+            )
+            .configure_view(stroke=None)
         )
 
         # drift within a session: deviation, less that session's offset, vs
         # position in the day's run
         _d = (
             _r.join(
-                sa.effects.select(pl.col("session").alias("session_key"), "offset_ml"),
+                sa.effects.select(
+                    pl.col("session").alias("session_key"), "offset_ml"
+                ),
                 on="session_key",
             )
             .with_columns(
-                pl.col("datetime_utc").rank("ordinal").over("session_key").alias("pos"),
-                ((pl.col("dev_from_flask_mean_ml") - pl.col("offset_ml")) * 1000).alias(
-                    "res"
-                ),
+                pl.col("datetime_utc")
+                .rank("ordinal")
+                .over("session_key")
+                .alias("pos"),
+                (
+                    (pl.col("dev_from_flask_mean_ml") - pl.col("offset_ml"))
+                    * 1000
+                ).alias("res"),
             )
             .drop_nulls(["pos", "res"])
         )
@@ -1688,41 +1922,78 @@ def _(BLUE, GRAY, LAYOUT, mo, np, pl, rep, sa):
             .filter(pl.col("n") >= 5)
             .sort("bin")
         )
-        _f2 = make_subplots()
-        _f2.add_scatter(
-            x=_d["pos"],
-            y=_d["res"],
-            mode="markers",
-            name="one fill",
-            marker={"color": GRAY, "size": 6, "opacity": 0.4},
-            customdata=_d.select("flask_id", "session_key").to_numpy(),
-            hovertemplate="%{customdata[0]} (%{customdata[1]}), fill %{x} of the "
-            "day: %{y:+.1f} µL<extra></extra>",
+        _nf, _nm, _nl = "one fill", "mean of 6 fills ± 2 SE", "linear fit"
+        _c2 = alt.Color(
+            "series:N",
+            scale=alt.Scale(domain=[_nf, _nm, _nl], range=[GRAY, BLUE, GRAY]),
+            legend=alt.Legend(title=None, orient="top-left"),
         )
-        _f2.add_scatter(
-            x=_b["bin"],
-            y=_b["mean"],
-            error_y={"type": "data", "array": 2 * _b["se"], "thickness": 2},
-            mode="lines+markers",
-            name="mean of 6 fills ± 2 SE",
-            line={"color": BLUE, "width": 2},
-            marker={"size": 10, "line": {"color": "white", "width": 2}},
+        _pd = _d.select(
+            "flask_id",
+            "session_key",
+            "pos",
+            pl.col("res").round(2),
+            pl.lit(_nf).alias("series"),
+        )
+        _bd = _b.with_columns(
+            (pl.col("mean") - 2 * pl.col("se")).alias("lo"),
+            (pl.col("mean") + 2 * pl.col("se")).alias("hi"),
+            pl.lit(_nm).alias("series"),
         )
         _x = np.array([_d["pos"].min(), _d["pos"].max()], dtype=float)
-        _f2.add_scatter(
-            x=_x,
-            y=_fit.intercept + _fit.slope * _x,
-            mode="lines",
-            name="linear fit",
-            line={"color": GRAY, "width": 1.5, "dash": "dash"},
+        _ld = pl.DataFrame(
+            {"pos": _x, "res": _fit.intercept + _fit.slope * _x, "series": _nl}
         )
-        _f2.add_hline(y=0, line={"color": GRAY, "width": 1})
-        _f2.update_layout(
-            **LAYOUT,
-            title="Drift within the day: deviation less the session offset",
-            xaxis_title="position in the day's run (fill number of the day)",
-            yaxis_title="residual (µL)",
-            legend={"x": 0.01, "y": 0.99},
+        _f2 = (
+            alt.layer(
+                alt.Chart().mark_rule(color=GRAY).encode(y=alt.datum(0)),
+                alt.Chart(_pd)
+                .mark_circle(size=30, opacity=0.4)
+                .encode(
+                    x=alt.X(
+                        "pos:Q",
+                        title="position in the day's run (fill number of the day)",
+                    ),
+                    y=alt.Y("res:Q", title="residual (µL)"),
+                    color=_c2,
+                    tooltip=[
+                        alt.Tooltip("flask_id:N", title="flask"),
+                        alt.Tooltip("session_key:N", title="session"),
+                        alt.Tooltip("pos:Q", title="fill of the day"),
+                        alt.Tooltip("res:Q", title="µL", format="+.1f"),
+                    ],
+                ),
+                alt.Chart(_ld)
+                .mark_line(strokeWidth=1.5, strokeDash=[6, 4])
+                .encode(x="pos:Q", y="res:Q", color=_c2),
+                alt.Chart(_bd)
+                .mark_rule(strokeWidth=2)
+                .encode(x="bin:Q", y="lo:Q", y2="hi:Q", color=_c2),
+                alt.Chart(_bd)
+                .mark_line(
+                    strokeWidth=2,
+                    point=alt.OverlayMarkDef(
+                        size=100, filled=True, stroke="white", strokeWidth=2
+                    ),
+                )
+                .encode(
+                    x="bin:Q",
+                    y="mean:Q",
+                    color=_c2,
+                    tooltip=[
+                        alt.Tooltip("bin:Q", title="fill of the day"),
+                        alt.Tooltip("mean:Q", title="mean µL", format="+.1f"),
+                        alt.Tooltip("se:Q", title="SE µL", format=".1f"),
+                        alt.Tooltip("n:Q", title="fills"),
+                    ],
+                ),
+            )
+            .properties(
+                width="container",
+                height=CHART_H,
+                title="Drift within the day: deviation less the session offset",
+            )
+            .configure_view(stroke=None)
         )
         _out = mo.vstack(
             [
@@ -1828,7 +2099,7 @@ def _(csv_path, pl):
 
 
 @app.cell
-def _(GRAY, LAYOUT, checks, checks_path, go, mo, pl):
+def _(CHART_H, GRAY, alt, checks, checks_path, mo, pl):
     if checks is None:
         _out = mo.md(
             f"*No balance checks (`{checks_path.name}`) for flasks in this file.*"
@@ -1839,33 +2110,64 @@ def _(GRAY, LAYOUT, checks, checks_path, go, mo, pl):
             ~pl.col("condition").is_in(["end-of-run dry", "dry tare (unused)"])
             & pl.col("ref_g").is_not_null()
         ).sort("when")
-        _fig = go.Figure()
-        _fig.add_hrect(
-            y0=-1, y1=1, fillcolor=GRAY, opacity=0.12, line_width=0, layer="below"
-        )
-        _fig.add_hline(y=0, line={"color": GRAY, "width": 1})
         _colors = ["#257de0", "#f47230", "#00b894"]
-        for _i, (_fid,) in enumerate(
-            _cf.select("flask_id").unique(maintain_order=True).iter_rows()
-        ):
-            _s = _cf.filter(pl.col("flask_id") == _fid)
-            _fig.add_scatter(
-                x=_s["when"],
-                y=_s["offset_mg"],
-                mode="lines+markers",
-                name=_fid,
-                line={"color": _colors[_i % 3], "width": 2},
-                marker={"size": 9, "line": {"color": "white", "width": 2}},
-                customdata=_s.select("reading_g", "condition", "notes").to_numpy(),
-                hovertemplate=f"{_fid}<br>%{{x|%Y-%m-%d %H:%M}}<br>"
-                "%{customdata[0]:.4f} g, %{y:+.1f} mg<br>"
-                "%{customdata[1]} %{customdata[2]}<extra></extra>",
+        _fids = _cf["flask_id"].unique(maintain_order=True).to_list()
+        _lines = (
+            alt.Chart(
+                _cf.select(
+                    "flask_id",
+                    "when",
+                    "offset_mg",
+                    "reading_g",
+                    "condition",
+                    "notes",
+                )
             )
-        _fig.update_layout(
-            **LAYOUT,
-            title="Check flasks: dry weight minus reference (band ±1 mg)",
-            xaxis_title="date (UTC)",
-            yaxis_title="offset (mg ≈ µL)",
+            .mark_line(
+                strokeWidth=2,
+                point=alt.OverlayMarkDef(
+                    size=80, filled=True, stroke="white", strokeWidth=2
+                ),
+            )
+            .encode(
+                x=alt.X(
+                    "when:T", title="date (UTC)", axis=alt.Axis(format="%b %d")
+                ),
+                y=alt.Y("offset_mg:Q", title="offset (mg ≈ µL)"),
+                color=alt.Color(
+                    "flask_id:N",
+                    scale=alt.Scale(
+                        domain=_fids,
+                        range=[_colors[_i % 3] for _i in range(len(_fids))],
+                    ),
+                    legend=alt.Legend(title=None),
+                ),
+                tooltip=[
+                    alt.Tooltip("flask_id:N", title="flask"),
+                    alt.Tooltip(
+                        "when:T", title="UTC", format="%Y-%m-%d %H:%M"
+                    ),
+                    alt.Tooltip("reading_g:Q", title="g", format=".4f"),
+                    alt.Tooltip("offset_mg:Q", title="mg", format="+.1f"),
+                    alt.Tooltip("condition:N"),
+                    alt.Tooltip("notes:N"),
+                ],
+            )
+        )
+        _fig = (
+            alt.layer(
+                alt.Chart()
+                .mark_rect(color=GRAY, opacity=0.12)
+                .encode(y=alt.datum(-1), y2=alt.datum(1)),
+                alt.Chart().mark_rule(color=GRAY).encode(y=alt.datum(0)),
+                _lines,
+            )
+            .properties(
+                width="container",
+                height=CHART_H,
+                title="Check flasks: dry weight minus reference (band ±1 mg)",
+            )
+            .configure_view(stroke=None)
         )
         _days = (
             _cf.group_by("date")
@@ -1898,10 +2200,12 @@ def _(GRAY, LAYOUT, checks, checks_path, go, mo, pl):
 
 
 @app.cell
-def _(BLUE, LAYOUT, go, mo, pl, raw, rep):
+def _(BLUE, CHART_H, alt, mo, pl, raw, rep):
     # tares replaced after an end-of-run dry check; old value is in the note
     _ml_per_g = float((rep["v20_ml"] / rep["net_mass_g"]).median())
-    _r = raw.filter(pl.col("notes").fill_null("").str.contains("tare replaced"))
+    _r = raw.filter(
+        pl.col("notes").fill_null("").str.contains("tare replaced")
+    )
     if _r.height == 0:
         _out = mo.md("*No replaced tares in this file.*")
     else:
@@ -1935,22 +2239,33 @@ def _(BLUE, LAYOUT, go, mo, pl, raw, rep):
             )
             .sort("flask_id")
         )
-        _fig = go.Figure(
-            go.Bar(
-                x=_t["flask_id"],
-                y=_t["excess_mg"],
-                marker={"color": BLUE, "cornerradius": 4},
-                customdata=_t.select("replaced", "dV20_uL").to_numpy(),
-                hovertemplate="%{x}: %{y:.1f} mg heavy, V₂₀ +%{customdata[1]:.0f} µL"
-                "<br>replaced %{customdata[0]}<extra></extra>",
+        _fig = (
+            alt.Chart(
+                _t.select("flask_id", "excess_mg", "dV20_uL", "replaced")
             )
-        )
-        _fig.update_layout(
-            **LAYOUT,
-            title="Excess mass of the replaced tares (old tare − end-of-run dry)",
-            yaxis_title="excess (mg ≈ µL)",
-            xaxis={"type": "category"},
-            bargap=0.25,
+            .mark_bar(
+                color=BLUE, cornerRadiusTopLeft=4, cornerRadiusTopRight=4
+            )
+            .encode(
+                x=alt.X(
+                    "flask_id:N",
+                    title=None,
+                    scale=alt.Scale(paddingInner=0.25),
+                ),
+                y=alt.Y("excess_mg:Q", title="excess (mg ≈ µL)"),
+                tooltip=[
+                    alt.Tooltip("flask_id:N", title="flask"),
+                    alt.Tooltip("excess_mg:Q", title="mg heavy", format=".1f"),
+                    alt.Tooltip("dV20_uL:Q", title="V₂₀ + µL", format=".0f"),
+                    alt.Tooltip("replaced:N"),
+                ],
+            )
+            .properties(
+                width="container",
+                height=CHART_H,
+                title="Excess mass of the replaced tares (old tare − end-of-run dry)",
+            )
+            .configure_view(stroke=None)
         )
         _out = mo.vstack(
             [
@@ -2188,15 +2503,16 @@ def _(mo):
 def _(
     ALPHA_BOROSILICATE,
     BLUE,
+    CHART_H,
     GRAY,
-    LAYOUT,
     O2_TARGET_PCT,
     ORANGE,
     REAGENT_ML,
     RED,
-    go,
+    alt,
     mo,
     np,
+    pl,
     seawater_density_eos80,
     ts_err,
     ts_o2,
@@ -2230,31 +2546,63 @@ def _(
     )
 
     _x = np.linspace(0, 5, 51)
-    _fig = go.Figure()
-    for (name, k), color in zip(_rows, [BLUE, ORANGE, GRAY], strict=True):
-        _fig.add_scatter(
-            x=_x,
-            y=100 * abs(k) * _x,
-            mode="lines",
-            name=name,
-            line={
-                "color": color,
-                "width": 2.5,
-                "dash": "dot" if color == GRAY else None,
-            },
-        )
-    _fig.add_hline(
-        y=O2_TARGET_PCT,
-        line={"color": RED, "dash": "dash"},
-        annotation_text=f"{O2_TARGET_PCT} % O₂ accuracy",
-        annotation_position="top left",
+    _names = [name for name, _ in _rows]
+    _lines = pl.concat(
+        [
+            pl.DataFrame(
+                {"dt": _x, "err": 100 * abs(k) * _x, "reported as": name}
+            )
+            for name, k in _rows
+        ]
     )
-    _fig.update_layout(
-        **LAYOUT,
-        title="|O₂ error| vs error in the recorded temperature",
-        xaxis_title="temperature error (°C)",
-        yaxis_title="|relative O₂ error| (%)",
-        legend={"orientation": "h", "y": -0.25},
+    _lim = f"{O2_TARGET_PCT} % O₂ accuracy"
+    _fig = (
+        alt.layer(
+            alt.Chart(_lines)
+            .mark_line(strokeWidth=2.5)
+            .encode(
+                x=alt.X("dt:Q", title="temperature error (°C)"),
+                y=alt.Y("err:Q", title="|relative O₂ error| (%)"),
+                color=alt.Color(
+                    "reported as:N",
+                    scale=alt.Scale(domain=_names, range=[BLUE, ORANGE, GRAY]),
+                    legend=alt.Legend(
+                        title=None,
+                        orient="bottom",
+                        direction="vertical",
+                        labelLimit=0,
+                    ),
+                ),
+                strokeDash=alt.StrokeDash(
+                    "reported as:N",
+                    scale=alt.Scale(
+                        domain=_names, range=[[1, 0], [1, 0], [2, 3]]
+                    ),
+                    legend=None,
+                ),
+                tooltip=[
+                    alt.Tooltip("reported as:N"),
+                    alt.Tooltip("dt:Q", title="°C", format=".1f"),
+                    alt.Tooltip("err:Q", title="%", format=".4f"),
+                ],
+            ),
+            alt.Chart()
+            .mark_rule(color=RED, strokeDash=[6, 4])
+            .encode(y=alt.datum(O2_TARGET_PCT)),
+            alt.Chart()
+            .mark_text(color=RED, align="left", baseline="bottom", dx=4, dy=-3)
+            .encode(
+                x=alt.datum(0),
+                y=alt.datum(O2_TARGET_PCT),
+                text=alt.datum(_lim),
+            ),
+        )
+        .properties(
+            width="container",
+            height=CHART_H,
+            title="|O₂ error| vs error in the recorded temperature",
+        )
+        .configure_view(stroke=None)
     )
 
     mo.vstack(
