@@ -191,3 +191,12 @@ date,time_utc,flask_id,reading_g,condition,operator,balance_id,t_air_c,p_air_hpa
 2026-12-30,19:58:21,A-15,112.1000,as stored,BL,B207693161,21.76,1007.40,30.0,"repeat, drift test"
 2026-12-30,19:58:47,A-14,115.3740,as stored,BL,B207693161,21.77,1007.42,30.3,"repeat, drift test"
 2026-12-30,19:58:57,ZERO,0.0000,as stored,BL,B207693161,21.77,1007.42,30.6,"repeat, drift test"
+2026-12-30,21:21:49,ZERO,0.0000,as stored,BL,B207693161,22.03,1008.45,31.2,after fills
+2026-12-30,21:22:29,A-13,113.6051,as stored,BL,B207693161,22.03,1008.47,31.1,after fills
+2026-12-30,21:22:53,A-14,115.3754,as stored,BL,B207693161,22.02,1008.48,31.0,after fills
+2026-12-30,21:23:20,A-15,112.1012,as stored,BL,B207693161,22.02,1008.48,31.0,after fills
+2026-12-30,21:23:31,ZERO,0.0000,as stored,BL,B207693161,22.02,1008.48,30.8,after fills
+2026-12-30,21:23:47,A-15,112.1018,as stored,BL,B207693161,22.02,1008.49,30.7,after fills
+2026-12-30,21:24:03,A-14,115.3757,as stored,BL,B207693161,22.02,1008.51,30.4,after fills
+2026-12-30,21:24:25,A-13,113.6054,as stored,BL,B207693161,22.03,1008.52,30.2,after fills
+2026-12-30,21:24:44,ZERO,0.0000,as stored,BL,B207693161,22.03,1008.53,30.2,after fills
